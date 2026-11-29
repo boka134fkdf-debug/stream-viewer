@@ -98,6 +98,7 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
             badge={active?.label || active?.resolution || "IDLE"}
             onRetry={() => active && void select(active)}
             onResume={actions.resume}
+            onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? () => void select(items[activeIndex + 1]) : undefined}
             getDebug={actions.getDebug}
           />
         </div>

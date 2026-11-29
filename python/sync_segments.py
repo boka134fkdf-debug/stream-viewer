@@ -25,6 +25,7 @@ Usage:
     python sync_segments.py --concurrency 4
     python sync_segments.py --id 55a447e7-c438-4d11-892d-a1d96f22f8d7
     python sync_segments.py --dry-run
+    python sync_segments.py --allow-av1      # keep AV1 even if an H.264/HEVC variant exists
 
 Env:
     STREAM_API_BASE_URL   default https://accounting-helper-service.fastapicloud.dev/api/external
@@ -201,6 +202,62 @@ async def collect_segments(
 
 
 # --------------------------------------------------------------------------- #
+# Codec check (AV1 needs a hardware decoder that most phones do not have)
+# --------------------------------------------------------------------------- #
+async def sniff_codec(client: httpx.AsyncClient, init_url: str, referer: str | None) -> str:
+    """
+    Look inside the fMP4 init segment (first entry from EXT-X-MAP) and return
+    "av1", "hevc", "avc" or "unknown". MPEG-TS segments have no codec box -> "unknown".
+    """
+    headers = {"Referer": referer} if referer else {}
+    try:
+        resp = await request_with_retry(client, "GET", init_url, headers=headers)
+    except Exception:  # noqa: BLE001
+        return "unknown"
+    data = resp.content[:262144]
+    if b"av01" in data or b"av1C" in data:
+        return "av1"
+    if b"hvc1" in data or b"hev1" in data:
+        return "hevc"
+    if b"avc1" in data or b"avc3" in data:
+        return "avc"
+    return "unknown"
+
+
+async def pick_playable(
+    client: httpx.AsyncClient,
+    variants: list[dict],
+    chosen: dict,
+    playlist_url: str,
+    segments: list[str],
+    page_url: str,
+    avoid_av1: bool,
+) -> tuple[str, list[str], str]:
+    """
+    If the chosen variant is AV1, look for another variant (closest resolution first)
+    that is not. Returns (playlist_url, segments, codec). Falls back to the original.
+    """
+    codec = await sniff_codec(client, segments[0], page_url)
+    if codec != "av1" or not avoid_av1:
+        return playlist_url, segments, codec
+
+    want = chosen.get("height") or 0
+    others = [v for v in variants if v.get("child_url") and v["child_url"] != chosen["child_url"]]
+    others.sort(key=lambda v: (abs((v.get("height") or 0) - want), -(v.get("bandwidth") or 0)))
+    for v in others:
+        try:
+            alt_url, alt_segments = await collect_segments(client, v["child_url"], page_url)
+        except Exception:  # noqa: BLE001
+            continue
+        alt_codec = await sniff_codec(client, alt_segments[0], page_url)
+        if alt_codec != "av1":
+            print(f"       AV1 variant replaced by {alt_codec} ({v.get('width')}x{v.get('height')})")
+            return alt_url, alt_segments, alt_codec
+    print("       WARNING: only AV1 is available for this stream (will not play on older iPhones)")
+    return playlist_url, segments, codec
+
+
+# --------------------------------------------------------------------------- #
 # Per-stream sync
 # --------------------------------------------------------------------------- #
 async def sync_one(
@@ -209,6 +266,7 @@ async def sync_one(
     item: dict,
     sem: asyncio.Semaphore,
     dry_run: bool,
+    avoid_av1: bool = True,
 ) -> SyncResult:
     stream_id = str(item.get("id"))
     async with sem:
@@ -227,6 +285,9 @@ async def sync_one(
                 raise RuntimeError(f"No variant found for {label}")
 
             playlist_url, segments = await collect_segments(client, variant["child_url"], page_url)
+            playlist_url, segments, codec = await pick_playable(
+                client, variants, variant, playlist_url, segments, page_url, avoid_av1
+            )
 
             enc_segment_url = encrypt_url(playlist_url)
             enc_segments = [encrypt_url(s) for s in segments]
@@ -236,7 +297,7 @@ async def sync_one(
             else:
                 await push_segments(api_base_url, client, stream_id, enc_segment_url, enc_segments)
 
-            print(f"[ok]   {stream_id}  ({len(enc_segments)} segments)")
+            print(f"[ok]   {stream_id}  ({len(enc_segments)} segments, codec={codec})")
             return SyncResult(stream_id, True, len(enc_segments))
         except Exception as exc:  # noqa: BLE001
             msg = f"{type(exc).__name__}: {exc}"
@@ -247,7 +308,7 @@ async def sync_one(
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
-async def main(api_base_url: str, concurrency: int, only_id: str | None, dry_run: bool) -> int:
+async def main(api_base_url: str, concurrency: int, only_id: str | None, dry_run: bool, avoid_av1: bool = True) -> int:
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT},
         follow_redirects=True,
@@ -261,7 +322,7 @@ async def main(api_base_url: str, concurrency: int, only_id: str | None, dry_run
 
         sem = asyncio.Semaphore(concurrency)
         results = await asyncio.gather(
-            *(sync_one(api_base_url, client, item, sem, dry_run) for item in items)
+            *(sync_one(api_base_url, client, item, sem, dry_run, avoid_av1) for item in items)
         )
 
     summary = Summary(list(results))
@@ -279,9 +340,10 @@ if __name__ == "__main__":
     parser.add_argument("--concurrency", type=int, default=3, help="parallel streams (default 3)")
     parser.add_argument("--id", dest="only_id", default=None, help="sync a single stream id")
     parser.add_argument("--dry-run", action="store_true", help="scrape and encrypt but don't call the API")
+    parser.add_argument("--allow-av1", action="store_true", help="keep AV1 variants even when another codec exists")
     args = parser.parse_args()
 
     try:
-        sys.exit(asyncio.run(main(API_BASE_URL, args.concurrency, args.only_id, args.dry_run)))
+        sys.exit(asyncio.run(main(API_BASE_URL, args.concurrency, args.only_id, args.dry_run, not args.allow_av1)))
     except KeyboardInterrupt:
         sys.exit(130)

@@ -10,10 +10,12 @@ interface Props {
   badge: string;
   onRetry: () => void;
   onResume: () => void;
+  /** Skip to the next stream (offered when this one can never play on this device). */
+  onNext?: () => void;
   getDebug: () => string;
 }
 
-export default function Player({ videoRef, state, title, badge, onRetry, onResume, getDebug }: Props) {
+export default function Player({ videoRef, state, title, badge, onRetry, onResume, onNext, getDebug }: Props) {
   const { phase, message, engine, needsTap } = state;
   const [debug, setDebug] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -68,9 +70,18 @@ export default function Player({ videoRef, state, title, badge, onRetry, onResum
           <div className="overlay overlay--error" role="alert">
             <p>{message}</p>
             <div className="overlay__actions">
-              <button type="button" className="btn btn--primary" onClick={onRetry}>
-                Try again
-              </button>
+              {state.unsupported && onNext ? (
+                <button type="button" className="btn btn--primary" onClick={onNext}>
+                  Next stream
+                </button>
+              ) : (
+                // Retrying cannot add a missing decoder, so only offer it for other failures.
+                !state.unsupported && (
+                  <button type="button" className="btn btn--primary" onClick={onRetry}>
+                    Try again
+                  </button>
+                )
+              )}
               <button type="button" className="btn" onClick={copyDebug}>
                 {copied ? "Copied" : "Copy debug info"}
               </button>

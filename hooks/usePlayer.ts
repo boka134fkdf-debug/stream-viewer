@@ -14,7 +14,11 @@ export interface PlayerState {
   message: string;
   engine: Engine | null;
   needsTap: boolean;
+  /** Set when retrying cannot help because this device lacks a decoder for the stream. */
+  unsupported?: "av1";
 }
+
+type Fail = (reason: string, final?: boolean, unsupported?: "av1") => void;
 
 export interface PlayRequest {
   childUrl: string;
@@ -141,7 +145,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   );
 
   const startNative = useCallback(
-    (video: HTMLVideoElement, proxied: string, fail: (reason: string, final?: boolean) => void) => {
+    (video: HTMLVideoElement, proxied: string, fail: Fail) => {
       video.onerror = () => fail(MEDIA_ERRORS[video.error?.code ?? 0] ?? "Native player error");
       // Native HLS cannot set headers, so the token goes in the query string.
       video.src = `${proxied}&t=${encodeURIComponent(tokenRef.current)}`;
@@ -155,7 +159,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       HlsCtor: typeof Hls,
       video: HTMLVideoElement,
       proxied: string,
-      fail: (reason: string, final?: boolean) => void,
+      fail: Fail,
       arm: () => void
     ) => {
       const hls = new HlsCtor({
@@ -200,7 +204,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         ) {
           if (/av01|av1/i.test(`${d.mimeType ?? ""} ${bufferCodecsRef.current}`)) {
             // No other engine can decode AV1 on a device without an AV1 decoder, so stop here.
-            fail("This video uses AV1, which this device cannot decode. Try a desktop browser, an iPhone 15 Pro or newer, or a recent Android phone", true);
+            fail("This video uses AV1, which this device cannot decode. Pick another stream, or try a desktop browser, an iPhone 15 Pro or newer, or a recent Android phone", true, "av1");
           } else {
             fail("This device cannot decode the video codec through hls.js");
           }
@@ -262,7 +266,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         const engine = engines[i];
         const next = engines[i + 1];
 
-        const fail = (reason: string, final = false) => {
+        const fail: Fail = (reason, final = false, unsupported) => {
           if (attempt !== attemptRef.current) return;
           teardown();
           if (next && !final) {
@@ -275,6 +279,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
               message: final ? reason : `${reason}. This device may not support this stream.`,
               engine,
               needsTap: false,
+              unsupported,
             });
           }
         };
