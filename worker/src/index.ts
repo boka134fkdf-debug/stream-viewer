@@ -6,7 +6,7 @@ function corsHeaders(env: Env): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN,
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range",
     Vary: "Origin",
   };
@@ -112,6 +112,31 @@ async function fetchSegments(env: Env, streamId: string, item: any): Promise<Syn
   };
 }
 
+/**
+ * Safari / iOS native HLS is strict about segment MIME types; hls.js is not.
+ * Sources often send segments as application/octet-stream or image/*, so normalise by extension.
+ */
+const SEGMENT_TYPES: Record<string, string> = {
+  ts: "video/mp2t",
+  m4s: "video/iso.segment",
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  mp3: "audio/mpeg",
+  vtt: "text/vtt",
+  webvtt: "text/vtt",
+};
+
+function segmentContentType(pathname: string, upstreamType: string | null): string {
+  const t = (upstreamType || "").toLowerCase();
+  // The source already says it is media: trust it (e.g. fMP4 served from a .ts-looking path).
+  if (t.startsWith("video/") || t.startsWith("audio/") || t.startsWith("text/vtt")) return upstreamType as string;
+  const ext = pathname.split("?")[0].split(".").pop()?.toLowerCase() || "";
+  if (SEGMENT_TYPES[ext]) return SEGMENT_TYPES[ext];
+  return "video/mp2t"; // octet-stream / image/* / missing: treat as MPEG-TS
+}
+
 async function handleProxy(req: Request, url: URL, env: Env, queryToken: string | null): Promise<Response> {
   const target = url.searchParams.get("url");
   if (!target) return json(env, { error: "Missing url parameter" }, 400);
@@ -151,13 +176,17 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
   }
 
   const out = new Headers(corsHeaders(env));
-  out.set("Content-Type", upstream.headers.get("Content-Type") || "video/mp4");
-  out.set("Cache-Control", "no-store");
-  for (const h of ["Content-Length", "Content-Range", "Accept-Ranges"]) {
+  out.set("Content-Type", segmentContentType(targetUrl.pathname, upstream.headers.get("Content-Type")));
+  // Segments never change: let the browser re-use them (seeking / rewinding on iOS) but keep them private.
+  out.set("Cache-Control", "private, max-age=600");
+  out.set("Accept-Ranges", upstream.headers.get("Accept-Ranges") || "bytes");
+  // A stale Content-Length breaks strict clients when the body was transparently decoded.
+  const encoded = !!upstream.headers.get("Content-Encoding");
+  for (const h of ["Content-Length", "Content-Range"]) {
     const v = upstream.headers.get(h);
-    if (v) out.set(h, v);
+    if (v && !(encoded && h === "Content-Length")) out.set(h, v);
   }
-  return new Response(upstream.body, { status: upstream.status, headers: out });
+  return new Response(req.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: out });
 }
 
 export default {
@@ -211,7 +240,7 @@ export default {
         );
       }
 
-      if (req.method === "GET" && url.pathname === "/proxy") {
+      if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/proxy") {
         return await handleProxy(req, url, env, queryToken);
       }
 

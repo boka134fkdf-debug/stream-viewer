@@ -1,0 +1,287 @@
+"""
+sync_segments.py
+
+Sync all video streams -> update each stream's segments on the API
+(so the player frontend can use them later in online mode).
+
+Flow per stream:
+  1. GET  /streams                      (all pages)
+  2. decrypt stream url -> page url
+  3. handler.scrape_variants(page_url)  -> select variant -> child_url (m3u8)
+  4. fetch the m3u8 and parse every segment URL (incl. EXT-X-MAP init segment)
+  5. encrypt segmentUrl + every segmentsUrl entry
+  6. send to /streams/{id}/segments
+
+Body sent:
+{
+  "segments": {
+    "segmentUrl": "<encrypted m3u8 url>",
+    "segmentsUrl": ["<encrypted segment>", ...]
+  }
+}
+
+Usage:
+    python sync_segments.py
+    python sync_segments.py --concurrency 4
+    python sync_segments.py --id 55a447e7-c438-4d11-892d-a1d96f22f8d7
+    python sync_segments.py --dry-run
+
+Env:
+    STREAM_API_BASE_URL   default https://accounting-helper-service.fastapicloud.dev/api/external
+    SEGMENTS_HTTP_METHOD  default PATCH (set to PUT / POST if your API needs it)
+"""
+
+import argparse
+import asyncio
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from urllib.parse import urljoin
+
+import httpx
+
+from handlers import get_handler
+from security import decrypt_url, encrypt_url  # encrypt_url must be the inverse of decrypt_url
+
+API_BASE_URL = os.environ.get(
+    "STREAM_API_BASE_URL",
+    "https://accounting-helper-service.fastapicloud.dev/api/external",
+)
+SEGMENTS_HTTP_METHOD = os.environ.get("SEGMENTS_HTTP_METHOD", "PATCH").upper()
+
+USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+PAGE_SIZE = 100
+MAX_RETRIES = 3
+
+MAP_URI_RE = re.compile(r'URI="([^"]+)"')
+
+
+@dataclass
+class SyncResult:
+    stream_id: str
+    ok: bool
+    segments: int = 0
+    error: str = ""
+
+
+@dataclass
+class Summary:
+    results: list[SyncResult] = field(default_factory=list)
+
+    @property
+    def success(self) -> int:
+        return sum(1 for r in self.results if r.ok)
+
+    @property
+    def failed(self) -> int:
+        return sum(1 for r in self.results if not r.ok)
+
+
+# --------------------------------------------------------------------------- #
+# API helpers
+# --------------------------------------------------------------------------- #
+async def request_with_retry(client: httpx.AsyncClient, method: str, url: str, **kwargs) -> httpx.Response:
+    last_exc: Exception | None = None
+    for attempt in range(1, MAX_RETRIES + 1):
+        try:
+            resp = await client.request(method, url, **kwargs)
+            resp.raise_for_status()
+            return resp
+        except (httpx.HTTPError, httpx.TimeoutException) as exc:
+            last_exc = exc
+            # don't retry on 4xx (except 429)
+            if isinstance(exc, httpx.HTTPStatusError):
+                code = exc.response.status_code
+                if 400 <= code < 500 and code != 429:
+                    raise
+            if attempt < MAX_RETRIES:
+                await asyncio.sleep(1.5 * attempt)
+    assert last_exc is not None
+    raise last_exc
+
+
+async def fetch_all_streams(api_base_url: str, client: httpx.AsyncClient) -> list[dict]:
+    streams_url = f"{api_base_url.rstrip('/')}/streams"
+    all_items: list[dict] = []
+    page = 1
+    while True:
+        resp = await request_with_retry(
+            client, "GET", streams_url, params={"page": page, "page_size": PAGE_SIZE}
+        )
+        payload = resp.json()
+        items = payload.get("items", []) if isinstance(payload, dict) else payload
+        if not isinstance(items, list) or not items:
+            break
+        all_items.extend(items)
+        if len(items) < PAGE_SIZE:
+            break
+        page += 1
+    return all_items
+
+
+async def push_segments(
+    api_base_url: str,
+    client: httpx.AsyncClient,
+    stream_id: str,
+    segment_url: str,
+    segments_url: list[str],
+) -> None:
+    url = f"{api_base_url.rstrip('/')}/streams/{stream_id}/segments"
+    body = {
+        "segments": {
+            "segmentUrl": segment_url,
+            "segmentsUrl": segments_url,
+        }
+    }
+    await request_with_retry(client, SEGMENTS_HTTP_METHOD, url, json=body)
+
+
+# --------------------------------------------------------------------------- #
+# m3u8 parsing
+# --------------------------------------------------------------------------- #
+def parse_playlist(text: str, base_url: str) -> tuple[list[str], list[str]]:
+    """
+    Returns (segments, variant_playlists).
+    - segments: absolute URLs of media segments (init segment from EXT-X-MAP first)
+    - variant_playlists: absolute URLs if this is a master playlist
+    """
+    segments: list[str] = []
+    variants: list[str] = []
+    expect_variant = False
+
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+
+        if line.startswith("#EXT-X-STREAM-INF"):
+            expect_variant = True
+            continue
+
+        if line.startswith("#EXT-X-MAP:"):
+            m = MAP_URI_RE.search(line)
+            if m:
+                init_url = urljoin(base_url, m.group(1))
+                if init_url not in segments:
+                    segments.append(init_url)
+            continue
+
+        if line.startswith("#"):
+            continue
+
+        abs_url = urljoin(base_url, line)
+        if expect_variant:
+            variants.append(abs_url)
+            expect_variant = False
+        else:
+            segments.append(abs_url)
+
+    return segments, variants
+
+
+async def collect_segments(
+    client: httpx.AsyncClient, child_url: str, referer: str | None
+) -> tuple[str, list[str]]:
+    """Fetch the playlist (following a master -> media hop if needed)."""
+    headers = {"Referer": referer} if referer else {}
+    current_url = child_url
+
+    for _ in range(3):  # master -> media safety loop
+        resp = await request_with_retry(client, "GET", current_url, headers=headers)
+        segments, variants = parse_playlist(resp.text, str(resp.url))
+        if segments:
+            return current_url, segments
+        if variants:
+            current_url = variants[0]
+            continue
+        break
+
+    raise RuntimeError("Playlist has no segments")
+
+
+# --------------------------------------------------------------------------- #
+# Per-stream sync
+# --------------------------------------------------------------------------- #
+async def sync_one(
+    api_base_url: str,
+    client: httpx.AsyncClient,
+    item: dict,
+    sem: asyncio.Semaphore,
+    dry_run: bool,
+) -> SyncResult:
+    stream_id = str(item.get("id"))
+    async with sem:
+        try:
+            encrypted_page = item.get("url")
+            if not encrypted_page:
+                raise RuntimeError("Item missing encrypted url")
+
+            label = item.get("label") or "FHD"
+            page_url = decrypt_url(encrypted_page)
+
+            handler = get_handler(page_url)
+            variants = await asyncio.to_thread(handler.scrape_variants, page_url)
+            variant = handler.select_variant(variants, label)
+            if not variant or not variant.get("child_url"):
+                raise RuntimeError(f"No variant found for {label}")
+
+            playlist_url, segments = await collect_segments(client, variant["child_url"], page_url)
+
+            enc_segment_url = encrypt_url(playlist_url)
+            enc_segments = [encrypt_url(s) for s in segments]
+
+            if dry_run:
+                print(f"[dry-run] {stream_id}: {len(enc_segments)} segments")
+            else:
+                await push_segments(api_base_url, client, stream_id, enc_segment_url, enc_segments)
+
+            print(f"[ok]   {stream_id}  ({len(enc_segments)} segments)")
+            return SyncResult(stream_id, True, len(enc_segments))
+        except Exception as exc:  # noqa: BLE001
+            msg = f"{type(exc).__name__}: {exc}"
+            print(f"[fail] {stream_id}  {msg}", file=sys.stderr)
+            return SyncResult(stream_id, False, error=msg)
+
+
+# --------------------------------------------------------------------------- #
+# Main
+# --------------------------------------------------------------------------- #
+async def main(api_base_url: str, concurrency: int, only_id: str | None, dry_run: bool) -> int:
+    async with httpx.AsyncClient(
+        headers={"User-Agent": USER_AGENT},
+        follow_redirects=True,
+        timeout=30.0,
+    ) as client:
+        print("Loading stream list...")
+        items = await fetch_all_streams(api_base_url, client)
+        if only_id:
+            items = [x for x in items if str(x.get("id")) == only_id]
+        print(f"Found {len(items)} stream(s). Syncing with concurrency={concurrency}...")
+
+        sem = asyncio.Semaphore(concurrency)
+        results = await asyncio.gather(
+            *(sync_one(api_base_url, client, item, sem, dry_run) for item in items)
+        )
+
+    summary = Summary(list(results))
+    print(f"\nDone. success={summary.success} failed={summary.failed}")
+    if summary.failed:
+        print("Failed streams:")
+        for r in summary.results:
+            if not r.ok:
+                print(f"  - {r.stream_id}: {r.error}")
+    return 1 if summary.failed else 0
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description="Sync stream segments to the API")
+    parser.add_argument("--concurrency", type=int, default=3, help="parallel streams (default 3)")
+    parser.add_argument("--id", dest="only_id", default=None, help="sync a single stream id")
+    parser.add_argument("--dry-run", action="store_true", help="scrape and encrypt but don't call the API")
+    args = parser.parse_args()
+
+    try:
+        sys.exit(asyncio.run(main(API_BASE_URL, args.concurrency, args.only_id, args.dry_run)))
+    except KeyboardInterrupt:
+        sys.exit(130)

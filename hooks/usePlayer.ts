@@ -23,6 +23,19 @@ export interface PlayRequest {
   preferNative: boolean;
 }
 
+function av1Mse(): string {
+  try {
+    const w = window as unknown as {
+      ManagedMediaSource?: typeof MediaSource;
+      MediaSource?: typeof MediaSource;
+    };
+    const M = w.ManagedMediaSource || w.MediaSource;
+    return M?.isTypeSupported('video/mp4; codecs="av01.0.05M.08"') ? "yes" : "no";
+  } catch {
+    return "?";
+  }
+}
+
 /** If nothing is playing after this long, the current engine is considered stuck. */
 const START_TIMEOUT_MS = 15_000;
 
@@ -57,6 +70,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   const activeRef = useRef(false);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHlsErrorRef = useRef("");
+  const bufferCodecsRef = useRef("");
 
   useEffect(() => {
     stateRef.current = state;
@@ -127,7 +141,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   );
 
   const startNative = useCallback(
-    (video: HTMLVideoElement, proxied: string, fail: (reason: string) => void) => {
+    (video: HTMLVideoElement, proxied: string, fail: (reason: string, final?: boolean) => void) => {
       video.onerror = () => fail(MEDIA_ERRORS[video.error?.code ?? 0] ?? "Native player error");
       // Native HLS cannot set headers, so the token goes in the query string.
       video.src = `${proxied}&t=${encodeURIComponent(tokenRef.current)}`;
@@ -141,7 +155,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       HlsCtor: typeof Hls,
       video: HTMLVideoElement,
       proxied: string,
-      fail: (reason: string) => void,
+      fail: (reason: string, final?: boolean) => void,
       arm: () => void
     ) => {
       const hls = new HlsCtor({
@@ -161,17 +175,30 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         arm(); // playlist loaded: give segments a fresh window to arrive
         tryPlay(video);
       });
+      hls.on(HlsCtor.Events.BUFFER_CODECS, (_evt, data) => {
+        try {
+          bufferCodecsRef.current = JSON.stringify(data);
+        } catch {}
+      });
       hls.on(HlsCtor.Events.ERROR, (_evt, data) => {
+        const d = data as unknown as { mimeType?: string; error?: { message?: string } };
         lastHlsErrorRef.current = `${data.type}/${data.details}${
           data.response ? ` http ${data.response.code}` : ""
-        }${data.fatal ? " (fatal)" : ""}`;
+        }${data.fatal ? " (fatal)" : ""}${d.mimeType ? ` mime=${d.mimeType}` : ""}${
+          d.error?.message ? ` msg=${d.error.message}` : ""
+        }`;
         if (!data.fatal) return;
 
         if (
           data.details === HlsCtor.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
           data.details === HlsCtor.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR
         ) {
-          fail("This device cannot decode the video codec through hls.js");
+          if (/av01|av1/i.test(`${d.mimeType ?? ""} ${bufferCodecsRef.current}`)) {
+            // No other engine can decode AV1 on a device without an AV1 decoder, so stop here.
+            fail("This stream uses the AV1 codec, which this device cannot decode", true);
+          } else {
+            fail("This device cannot decode the video codec through hls.js");
+          }
           return;
         }
         if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
@@ -203,6 +230,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       teardown();
       activeRef.current = true;
       lastHlsErrorRef.current = "";
+      bufferCodecsRef.current = "";
       setState({ phase: "loading", message: "Preparing player…", engine: null, needsTap: false });
 
       const HlsCtor = await loadHls();
@@ -229,10 +257,10 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         const engine = engines[i];
         const next = engines[i + 1];
 
-        const fail = (reason: string) => {
+        const fail = (reason: string, final = false) => {
           if (attempt !== attemptRef.current) return;
           teardown();
-          if (next) {
+          if (next && !final) {
             setState((s) => ({ ...s, message: `${reason}. Switching player…` }));
             runEngine(i + 1);
           } else {
@@ -296,10 +324,12 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       `engine: ${s.engine ?? "-"}  phase: ${s.phase}`,
       `message: ${s.message}`,
       `native hls: ${v?.canPlayType("application/vnd.apple.mpegurl") || "no"}`,
+      `av1 decode: mse=${av1Mse()} native=${v?.canPlayType('video/mp4; codecs="av01.0.05M.08"') || "no"}`,
       `readyState: ${v?.readyState}  networkState: ${v?.networkState}`,
       `currentTime: ${v?.currentTime}  size: ${v?.videoWidth}x${v?.videoHeight}`,
       `mediaError: ${v?.error ? `${v.error.code} ${v.error.message}` : "none"}`,
       `last hls.js error: ${lastHlsErrorRef.current || "none"}`,
+      `hls.js buffer codecs: ${bufferCodecsRef.current || "none"}`,
     ].join("\n");
   }, [videoRef]);
 
