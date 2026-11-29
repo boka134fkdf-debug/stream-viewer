@@ -75,6 +75,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHlsErrorRef = useRef("");
   const bufferCodecsRef = useRef("");
+  const externalUrlRef = useRef("");
 
   useEffect(() => {
     stateRef.current = state;
@@ -261,6 +262,10 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         `${API_BASE}/proxy?url=${encodeURIComponent(req.childUrl)}` +
         (req.referer ? `&ref=${encodeURIComponent(req.referer)}` : "");
 
+      // Token in the query string, so an external player (VLC, Infuse) can open it without headers.
+      externalUrlRef.current = `${proxied}&t=${encodeURIComponent(tokenRef.current)}`;
+      if (externalUrlRef.current.startsWith("/")) externalUrlRef.current = location.origin + externalUrlRef.current;
+
       const runEngine = (i: number) => {
         if (attempt !== attemptRef.current) return;
         const engine = engines[i];
@@ -343,9 +348,11 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
     ].join("\n");
   }, [videoRef]);
 
+  const getExternalUrl = useCallback(() => externalUrlRef.current, []);
+
   const actions = useMemo(
-    () => ({ play, begin, fail, resume, getDebug }),
-    [play, begin, fail, resume, getDebug]
+    () => ({ play, begin, fail, resume, getDebug, getExternalUrl }),
+    [play, begin, fail, resume, getDebug, getExternalUrl]
   );
   return { state, actions };
 }
