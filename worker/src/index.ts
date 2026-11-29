@@ -1,4 +1,4 @@
-import { decryptUrl, scrapeVariants, selectVariant, type Env } from "./resolve";
+import { decryptUrl, type Env } from "./resolve";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 
@@ -202,14 +202,13 @@ export default {
           });
         }
 
-        // 2) Fallback: stream was never synced -> scrape like before.
-        //    Remove this block if you want synced segments ONLY.
-        const resolution = item.label || "FHD";
-        const variants = await scrapeVariants(pageUrl);
-        const variant = selectVariant(variants, resolution);
-        if (!variant?.child_url) return json(env, { error: `No variant found for ${resolution}` }, 404);
-
-        return json(env, { id: streamId, child_url: variant.child_url, page_url: pageUrl, source: "scrape" });
+        // Not synced (or the segments API returned an unexpected shape). No scraping from the worker:
+        // the source site blocks Cloudflare IPs (503), so run sync_segments.py instead.
+        return json(
+          env,
+          { error: "No synced segments for this stream. Run sync_segments.py first." },
+          404
+        );
       }
 
       if (req.method === "GET" && url.pathname === "/proxy") {
