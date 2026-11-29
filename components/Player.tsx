@@ -1,0 +1,94 @@
+"use client";
+
+import { useEffect, useState, type RefObject } from "react";
+import type { PlayerState } from "../hooks/usePlayer";
+
+interface Props {
+  videoRef: RefObject<HTMLVideoElement | null>;
+  state: PlayerState;
+  title: string;
+  badge: string;
+  onRetry: () => void;
+  onResume: () => void;
+  getDebug: () => string;
+}
+
+export default function Player({ videoRef, state, title, badge, onRetry, onResume, getDebug }: Props) {
+  const { phase, message, engine, needsTap } = state;
+  const [debug, setDebug] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // Lock-screen / control-center metadata (iOS, Android, desktop media keys).
+  useEffect(() => {
+    if (phase !== "playing" || typeof navigator === "undefined" || !("mediaSession" in navigator)) return;
+    try {
+      navigator.mediaSession.metadata = new MediaMetadata({ title });
+    } catch {}
+  }, [phase, title]);
+
+  async function copyDebug() {
+    const text = getDebug();
+    setDebug(text);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {}
+  }
+
+  const busy = phase === "loading" || phase === "buffering";
+
+  return (
+    <section className="player" aria-label="Video player">
+      <div className="player__frame">
+        <video ref={videoRef} className="player__video" controls playsInline preload="metadata" aria-label={title} />
+
+        {phase === "idle" && (
+          <div className="overlay overlay--passive">
+            <p>{message}</p>
+          </div>
+        )}
+        {busy && (
+          <div className="overlay overlay--passive" role="status">
+            <span className="spinner" aria-hidden="true" />
+            {phase === "loading" && <p>{message}</p>}
+          </div>
+        )}
+        {needsTap && phase !== "error" && (
+          <div className="overlay">
+            <button type="button" className="play-btn" onClick={onResume} aria-label="Play">
+              <svg viewBox="0 0 24 24" width="34" height="34" aria-hidden="true">
+                <path d="M8 5v14l11-7z" fill="currentColor" />
+              </svg>
+            </button>
+          </div>
+        )}
+        {phase === "error" && (
+          <div className="overlay overlay--error" role="alert">
+            <p>{message}</p>
+            <div className="overlay__actions">
+              <button type="button" className="btn btn--primary" onClick={onRetry}>
+                Try again
+              </button>
+              <button type="button" className="btn" onClick={copyDebug}>
+                {copied ? "Copied" : "Copy debug info"}
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="player__bar">
+        <div className="player__meta">
+          <strong className="player__title">{title}</strong>
+          <span className="player__status" aria-live="polite">
+            {phase === "playing" ? `Playing${engine ? ` · ${engine}` : ""}` : message}
+          </span>
+        </div>
+        <span className="badge">{badge}</span>
+      </div>
+
+      {debug && <pre className="debug">{debug}</pre>}
+    </section>
+  );
+}

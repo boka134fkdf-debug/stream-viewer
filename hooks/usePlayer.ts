@@ -1,0 +1,311 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import type Hls from "hls.js";
+import { API_BASE } from "../lib/api";
+import { isApple } from "../lib/device";
+import { loadHls } from "../lib/hls";
+
+export type Phase = "idle" | "loading" | "buffering" | "playing" | "paused" | "error";
+export type Engine = "native" | "hls.js";
+
+export interface PlayerState {
+  phase: Phase;
+  message: string;
+  engine: Engine | null;
+  needsTap: boolean;
+}
+
+export interface PlayRequest {
+  childUrl: string;
+  referer: string;
+  /** 4K / HEVC: Apple devices should try their native player first. */
+  preferNative: boolean;
+}
+
+/** If nothing is playing after this long, the current engine is considered stuck. */
+const START_TIMEOUT_MS = 15_000;
+
+const MEDIA_ERRORS: Record<number, string> = {
+  1: "Playback was aborted",
+  2: "Network error while loading the video",
+  3: "The video could not be decoded",
+  4: "This video format is not supported",
+};
+
+const INITIAL: PlayerState = {
+  phase: "idle",
+  message: "Select a stream to start watching",
+  engine: null,
+  needsTap: false,
+};
+
+/**
+ * Engine selection + fallback for HLS:
+ *  - Apple + 4K  -> native first, hls.js second
+ *  - everything else -> hls.js first (header auth, best control), native second
+ * Each engine has a start watchdog, so a stalled stream falls through to the other engine
+ * instead of hanging forever.
+ */
+export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: string) {
+  const [state, setState] = useState<PlayerState>(INITIAL);
+
+  const stateRef = useRef(state);
+  const tokenRef = useRef(token);
+  const hlsRef = useRef<Hls | null>(null);
+  const attemptRef = useRef(0);
+  const activeRef = useRef(false);
+  const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastHlsErrorRef = useRef("");
+
+  useEffect(() => {
+    stateRef.current = state;
+  }, [state]);
+  useEffect(() => {
+    tokenRef.current = token;
+  }, [token]);
+
+  const clearWatchdog = useCallback(() => {
+    if (watchdogRef.current) clearTimeout(watchdogRef.current);
+    watchdogRef.current = null;
+  }, []);
+
+  const teardown = useCallback(() => {
+    clearWatchdog();
+    hlsRef.current?.destroy();
+    hlsRef.current = null;
+    const v = videoRef.current;
+    if (v) {
+      v.onerror = null;
+      v.removeAttribute("src");
+      v.load();
+    }
+  }, [clearWatchdog, videoRef]);
+
+  // Real playback progress is the only thing that clears the watchdog.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    const onPlaying = () => {
+      if (!activeRef.current) return;
+      clearWatchdog();
+      setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false }));
+    };
+    const onWaiting = () => {
+      if (!activeRef.current) return;
+      setState((s) => (s.phase === "playing" ? { ...s, phase: "buffering", message: "Buffering…" } : s));
+    };
+    v.addEventListener("playing", onPlaying);
+    v.addEventListener("waiting", onWaiting);
+    return () => {
+      v.removeEventListener("playing", onPlaying);
+      v.removeEventListener("waiting", onWaiting);
+    };
+  }, [videoRef, clearWatchdog]);
+
+  useEffect(
+    () => () => {
+      attemptRef.current++;
+      activeRef.current = false;
+      clearWatchdog();
+      hlsRef.current?.destroy();
+    },
+    [clearWatchdog]
+  );
+
+  const tryPlay = useCallback(
+    (video: HTMLVideoElement) => {
+      video.play().catch((err: unknown) => {
+        // Autoplay with sound is blocked (common on iOS after an async fetch): ask for a tap.
+        if ((err as DOMException)?.name === "NotAllowedError") {
+          clearWatchdog();
+          setState((s) => ({ ...s, phase: "paused", message: "Tap to play", needsTap: true }));
+        }
+      });
+    },
+    [clearWatchdog]
+  );
+
+  const startNative = useCallback(
+    (video: HTMLVideoElement, proxied: string, fail: (reason: string) => void) => {
+      video.onerror = () => fail(MEDIA_ERRORS[video.error?.code ?? 0] ?? "Native player error");
+      // Native HLS cannot set headers, so the token goes in the query string.
+      video.src = `${proxied}&t=${encodeURIComponent(tokenRef.current)}`;
+      tryPlay(video);
+    },
+    [tryPlay]
+  );
+
+  const startHlsJs = useCallback(
+    (
+      HlsCtor: typeof Hls,
+      video: HTMLVideoElement,
+      proxied: string,
+      fail: (reason: string) => void,
+      arm: () => void
+    ) => {
+      const hls = new HlsCtor({
+        enableWorker: true,
+        lowLatencyMode: false,
+        manifestLoadingMaxRetry: 3,
+        levelLoadingMaxRetry: 3,
+        fragLoadingMaxRetry: 4,
+        // Every playlist / segment request carries the token as a header.
+        xhrSetup: (xhr) => xhr.setRequestHeader("Authorization", `Bearer ${tokenRef.current}`),
+      });
+      hlsRef.current = hls;
+      let netRetries = 0;
+      let mediaRecoveries = 0;
+
+      hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+        arm(); // playlist loaded: give segments a fresh window to arrive
+        tryPlay(video);
+      });
+      hls.on(HlsCtor.Events.ERROR, (_evt, data) => {
+        lastHlsErrorRef.current = `${data.type}/${data.details}${
+          data.response ? ` http ${data.response.code}` : ""
+        }${data.fatal ? " (fatal)" : ""}`;
+        if (!data.fatal) return;
+
+        if (
+          data.details === HlsCtor.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||
+          data.details === HlsCtor.ErrorDetails.MANIFEST_INCOMPATIBLE_CODECS_ERROR
+        ) {
+          fail("This device cannot decode the video codec through hls.js");
+          return;
+        }
+        if (data.type === HlsCtor.ErrorTypes.NETWORK_ERROR && netRetries < 3) {
+          netRetries++;
+          setState((s) => ({ ...s, message: `Network error, retrying (${netRetries}/3)…` }));
+          hls.startLoad();
+          return;
+        }
+        if (data.type === HlsCtor.ErrorTypes.MEDIA_ERROR && mediaRecoveries < 2) {
+          mediaRecoveries++;
+          if (mediaRecoveries === 2) hls.swapAudioCodec();
+          hls.recoverMediaError();
+          return;
+        }
+        fail(`Playback error (${data.details})`);
+      });
+
+      hls.loadSource(proxied);
+      hls.attachMedia(video);
+    },
+    [tryPlay]
+  );
+
+  const play = useCallback(
+    async (req: PlayRequest) => {
+      const video = videoRef.current;
+      if (!video) return;
+      const attempt = ++attemptRef.current;
+      teardown();
+      activeRef.current = true;
+      lastHlsErrorRef.current = "";
+      setState({ phase: "loading", message: "Preparing player…", engine: null, needsTap: false });
+
+      const HlsCtor = await loadHls();
+      if (attempt !== attemptRef.current) return;
+
+      const nativeOk = !!video.canPlayType("application/vnd.apple.mpegurl");
+      const hlsOk = !!HlsCtor && HlsCtor.isSupported();
+      const nativeFirst = nativeOk && (!hlsOk || (isApple() && req.preferNative));
+      const order: Engine[] = nativeFirst ? ["native", "hls.js"] : ["hls.js", "native"];
+      const engines = order.filter((e) => (e === "native" ? nativeOk : hlsOk));
+
+      if (engines.length === 0) {
+        activeRef.current = false;
+        setState({ phase: "error", message: "This browser cannot play HLS video.", engine: null, needsTap: false });
+        return;
+      }
+
+      const proxied =
+        `${API_BASE}/proxy?url=${encodeURIComponent(req.childUrl)}` +
+        (req.referer ? `&ref=${encodeURIComponent(req.referer)}` : "");
+
+      const runEngine = (i: number) => {
+        if (attempt !== attemptRef.current) return;
+        const engine = engines[i];
+        const next = engines[i + 1];
+
+        const fail = (reason: string) => {
+          if (attempt !== attemptRef.current) return;
+          teardown();
+          if (next) {
+            setState((s) => ({ ...s, message: `${reason}. Switching player…` }));
+            runEngine(i + 1);
+          } else {
+            activeRef.current = false;
+            setState({
+              phase: "error",
+              message: `${reason}. This device may not support this stream.`,
+              engine,
+              needsTap: false,
+            });
+          }
+        };
+        const arm = () => {
+          clearWatchdog();
+          watchdogRef.current = setTimeout(() => fail("Playback did not start"), START_TIMEOUT_MS);
+        };
+
+        setState({ phase: "loading", message: "Loading stream…", engine, needsTap: false });
+        arm();
+        if (engine === "native") startNative(video, proxied, fail);
+        else if (HlsCtor) startHlsJs(HlsCtor, video, proxied, fail, arm);
+      };
+      runEngine(0);
+    },
+    [videoRef, teardown, clearWatchdog, startNative, startHlsJs]
+  );
+
+  const begin = useCallback(
+    (message: string) => {
+      attemptRef.current++;
+      activeRef.current = false;
+      teardown();
+      setState({ phase: "loading", message, engine: null, needsTap: false });
+    },
+    [teardown]
+  );
+
+  const fail = useCallback(
+    (message: string) => {
+      attemptRef.current++;
+      activeRef.current = false;
+      teardown();
+      setState((s) => ({ phase: "error", message, engine: s.engine, needsTap: false }));
+    },
+    [teardown]
+  );
+
+  const resume = useCallback(() => {
+    const v = videoRef.current;
+    if (!v) return;
+    setState((s) => ({ ...s, phase: "loading", message: "Starting…", needsTap: false }));
+    tryPlay(v);
+  }, [videoRef, tryPlay]);
+
+  const getDebug = useCallback(() => {
+    const v = videoRef.current;
+    const s = stateRef.current;
+    return [
+      `time: ${new Date().toISOString()}`,
+      `ua: ${navigator.userAgent}`,
+      `engine: ${s.engine ?? "-"}  phase: ${s.phase}`,
+      `message: ${s.message}`,
+      `native hls: ${v?.canPlayType("application/vnd.apple.mpegurl") || "no"}`,
+      `readyState: ${v?.readyState}  networkState: ${v?.networkState}`,
+      `currentTime: ${v?.currentTime}  size: ${v?.videoWidth}x${v?.videoHeight}`,
+      `mediaError: ${v?.error ? `${v.error.code} ${v.error.message}` : "none"}`,
+      `last hls.js error: ${lastHlsErrorRef.current || "none"}`,
+    ].join("\n");
+  }, [videoRef]);
+
+  const actions = useMemo(
+    () => ({ play, begin, fail, resume, getDebug }),
+    [play, begin, fail, resume, getDebug]
+  );
+  return { state, actions };
+}
