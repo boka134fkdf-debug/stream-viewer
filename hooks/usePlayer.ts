@@ -180,7 +180,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         try {
           const compact: Record<string, string> = {};
           for (const [k, v] of Object.entries(data as unknown as Record<string, { container?: string; codec?: string }>)) {
-            compact[k] = `${v?.container ?? ""}; codecs=${v?.codec ?? ""}`;
+            if (v && typeof v === "object" && v.codec) compact[k] = `${v.container ?? ""}; codecs=${v.codec}`;
           }
           bufferCodecsRef.current = JSON.stringify(compact);
         } catch {}
@@ -272,7 +272,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
             activeRef.current = false;
             setState({
               phase: "error",
-              message: `${reason}. This device may not support this stream.`,
+              message: final ? reason : `${reason}. This device may not support this stream.`,
               engine,
               needsTap: false,
             });

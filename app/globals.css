@@ -83,7 +83,7 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
   gap: 12px; padding: 16px; text-align: center; font-size: 14px; color: #cbd5e1;
 }
 .overlay--passive { pointer-events: none; }
-.overlay--error { background: rgba(0, 0, 0, 0.78); color: var(--text); }
+.overlay--error { background: #000; color: var(--text); }
 .overlay__actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 .play-btn {
   width: 72px; height: 72px; border-radius: 50%; border: 0; display: grid; place-items: center;

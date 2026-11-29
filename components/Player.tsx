@@ -37,11 +37,12 @@ export default function Player({ videoRef, state, title, badge, onRetry, onResum
   }
 
   const busy = phase === "loading" || phase === "buffering";
+  const showControls = phase === "playing" || phase === "buffering" || phase === "paused";
 
   return (
     <section className="player" aria-label="Video player">
       <div className="player__frame">
-        <video ref={videoRef} className="player__video" controls playsInline preload="metadata" aria-label={title} />
+        <video ref={videoRef} className="player__video" controls={showControls} playsInline preload="metadata" aria-label={title} />
 
         {phase === "idle" && (
           <div className="overlay overlay--passive">
@@ -82,7 +83,7 @@ export default function Player({ videoRef, state, title, badge, onRetry, onResum
         <div className="player__meta">
           <strong className="player__title">{title}</strong>
           <span className="player__status" aria-live="polite">
-            {phase === "playing" ? `Playing${engine ? ` · ${engine}` : ""}` : message}
+            {phase === "playing" ? `Playing${engine ? ` · ${engine}` : ""}` : phase === "error" ? "Playback failed" : message}
           </span>
         </div>
         <span className="badge">{badge}</span>
