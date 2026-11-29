@@ -92,7 +92,16 @@ function parseMaster(text: string, masterUrl: string): Variant[] {
 }
 
 export async function scrapeVariants(pageUrl: string): Promise<Variant[]> {
-  const page = await fetch(pageUrl, { headers: { "User-Agent": UA }, redirect: "follow" });
+  const browserHeaders = {
+    "User-Agent": UA,
+    Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+  };
+  let page = await fetch(pageUrl, { headers: browserHeaders, redirect: "follow" });
+  if (page.status === 503) {
+    await new Promise((r) => setTimeout(r, 1500));
+    page = await fetch(pageUrl, { headers: browserHeaders, redirect: "follow" });
+  }
   if (!page.ok) throw new Error(`Page fetch failed: ${page.status}`);
   const masterUrl = findMasterUrl(await page.text(), page.url || pageUrl);
   if (!masterUrl) return [];

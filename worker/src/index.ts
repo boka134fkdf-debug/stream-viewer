@@ -81,6 +81,37 @@ async function fetchStreamItems(env: Env): Promise<any[]> {
   return payload?.items ?? [];
 }
 
+interface SyncedSegments {
+  segmentUrl: string; // encrypted
+  segmentsUrl: string[]; // encrypted
+}
+
+/**
+ * Get the synced (encrypted) segments for a stream.
+ * Uses item.segments when the list endpoint already returns it,
+ * otherwise GET /streams/{id}/segments. Returns null if the stream was never synced.
+ */
+async function fetchSegments(env: Env, streamId: string, item: any): Promise<SyncedSegments | null> {
+  let segments: any = item?.segments;
+
+  if (!segments) {
+    const res = await fetch(
+      `${env.STREAM_API_BASE_URL.replace(/\/$/, "")}/streams/${encodeURIComponent(streamId)}/segments`,
+      { headers: { "User-Agent": UA } }
+    );
+    if (res.status === 404) return null;
+    if (!res.ok) throw new Error(`Segments API failed: ${res.status}`);
+    const payload: any = await res.json();
+    segments = payload?.segments ?? payload;
+  }
+
+  if (!segments || typeof segments !== "object" || !segments.segmentUrl) return null;
+  return {
+    segmentUrl: segments.segmentUrl,
+    segmentsUrl: Array.isArray(segments.segmentsUrl) ? segments.segmentsUrl : [],
+  };
+}
+
 async function handleProxy(req: Request, url: URL, env: Env, queryToken: string | null): Promise<Response> {
   const target = url.searchParams.get("url");
   if (!target) return json(env, { error: "Missing url parameter" }, 400);
@@ -153,14 +184,32 @@ export default {
         if (!item) return json(env, { error: "Stream ID not found" }, 404);
         if (!item.url) return json(env, { error: "Item missing encrypted url" }, 400);
 
-        const resolution = item.label || "FHD";
+        // Referer = decrypted source page url (same value the proxy needs as ?ref=)
         const pageUrl = await decryptUrl(item.url, env);
         if (!pageUrl) return json(env, { error: "Could not decrypt stream url" }, 400);
+
+        // 1) Preferred: use the synced segments from the API (no scraping).
+        const segments = await fetchSegments(env, streamId, item);
+        if (segments) {
+          const childUrl = await decryptUrl(segments.segmentUrl, env);
+          if (!childUrl) return json(env, { error: "Could not decrypt segmentUrl" }, 400);
+          return json(env, {
+            id: streamId,
+            child_url: childUrl,
+            page_url: pageUrl,
+            segments_count: segments.segmentsUrl.length,
+            source: "segments",
+          });
+        }
+
+        // 2) Fallback: stream was never synced -> scrape like before.
+        //    Remove this block if you want synced segments ONLY.
+        const resolution = item.label || "FHD";
         const variants = await scrapeVariants(pageUrl);
         const variant = selectVariant(variants, resolution);
         if (!variant?.child_url) return json(env, { error: `No variant found for ${resolution}` }, 404);
 
-        return json(env, { id: streamId, child_url: variant.child_url, page_url: pageUrl });
+        return json(env, { id: streamId, child_url: variant.child_url, page_url: pageUrl, source: "scrape" });
       }
 
       if (req.method === "GET" && url.pathname === "/proxy") {
