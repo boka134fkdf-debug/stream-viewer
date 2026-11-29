@@ -176,8 +176,13 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         tryPlay(video);
       });
       hls.on(HlsCtor.Events.BUFFER_CODECS, (_evt, data) => {
+        // Keep only container + codec (the raw payload includes the whole init segment).
         try {
-          bufferCodecsRef.current = JSON.stringify(data);
+          const compact: Record<string, string> = {};
+          for (const [k, v] of Object.entries(data as unknown as Record<string, { container?: string; codec?: string }>)) {
+            compact[k] = `${v?.container ?? ""}; codecs=${v?.codec ?? ""}`;
+          }
+          bufferCodecsRef.current = JSON.stringify(compact);
         } catch {}
       });
       hls.on(HlsCtor.Events.ERROR, (_evt, data) => {
@@ -195,7 +200,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         ) {
           if (/av01|av1/i.test(`${d.mimeType ?? ""} ${bufferCodecsRef.current}`)) {
             // No other engine can decode AV1 on a device without an AV1 decoder, so stop here.
-            fail("This stream uses the AV1 codec, which this device cannot decode", true);
+            fail("This video uses AV1, which this device cannot decode. Try a desktop browser, an iPhone 15 Pro or newer, or a recent Android phone", true);
           } else {
             fail("This device cannot decode the video codec through hls.js");
           }
