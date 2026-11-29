@@ -7,7 +7,29 @@ export type StreamItem = {
   resolution?: string;
   status?: string;
   created_at?: string;
+  /** Decrypted from the stream url by the worker. */
+  title?: string;
+  /** Worker-relative image path, present when the API provides a thumbnail. */
+  thumb?: string;
+  /** Length in seconds, when the API provides it (otherwise learned on first play). */
+  duration?: number;
 };
+
+/** Absolute proxy url that carries the token in the query string, for <img>, VLC and other header-less clients. */
+export function withToken(pathOrUrl: string, token: string): string {
+  const abs = /^https?:\/\//i.test(pathOrUrl) ? pathOrUrl : (API_BASE || location.origin) + pathOrUrl;
+  return `${abs}${abs.includes("?") ? "&" : "?"}t=${encodeURIComponent(token)}`;
+}
+
+export function proxyPath(childUrl: string, referer: string): string {
+  return `/proxy?url=${encodeURIComponent(childUrl)}` + (referer ? `&ref=${encodeURIComponent(referer)}` : "");
+}
+
+/** Link that opens a stream in VLC (iOS uses x-callback, Android / desktop use the vlc:// scheme). */
+export function vlcLink(streamUrl: string): string {
+  const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  return ios ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}` : `vlc://${streamUrl}`;
+}
 
 export class AuthError extends Error {
   constructor() {

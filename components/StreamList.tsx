@@ -1,7 +1,10 @@
 "use client";
 
-import { memo, useDeferredValue, useMemo, useState } from "react";
-import type { StreamItem } from "../lib/api";
+import { memo, useDeferredValue, useEffect, useMemo, useState } from "react";
+import { withToken, type StreamItem } from "../lib/api";
+import { daysLeft, type Watched } from "../lib/watched";
+import { formatDuration, type Durations } from "../lib/durations";
+import { FilmIcon } from "./Brand";
 
 export type ListState = "loading" | "ready" | "error";
 
@@ -16,14 +19,23 @@ const StreamRow = memo(function StreamRow({
   item,
   n,
   active,
+  token,
+  watchedUntil,
+  seconds,
   onSelect,
 }: {
   item: StreamItem;
   n: number;
   active: boolean;
+  token: string;
+  watchedUntil?: number;
+  seconds?: number;
   onSelect: (item: StreamItem) => void;
 }) {
   const id = String(item.id);
+  const [imgFailed, setImgFailed] = useState(false);
+  useEffect(() => setImgFailed(false), [item.thumb]);
+  const src = item.thumb && !imgFailed ? withToken(item.thumb, token) : null;
   return (
     <li>
       <button
@@ -32,18 +44,36 @@ const StreamRow = memo(function StreamRow({
         aria-current={active ? "true" : undefined}
         onClick={() => onSelect(item)}
       >
-        <span className="row__top">
-          <strong>
-            #{n} · {item.resolution || "unknown"}
-          </strong>
-          <span className="badge">{item.label || "N/A"}</span>
+        <span className="row__thumb" aria-hidden="true">
+          {src ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={src} alt="" loading="lazy" decoding="async" onError={() => setImgFailed(true)} />
+          ) : (
+            <FilmIcon size={20} />
+          )}
+          {formatDuration(seconds) && <span className="duration duration--thumb">{formatDuration(seconds)}</span>}
         </span>
-        <span className="row__sub" title={id}>
-          {id}
-        </span>
-        <span className="row__sub">
-          {item.status || "unknown"}
-          {item.created_at ? ` · ${formatDate(item.created_at)}` : ""}
+        <span className="row__body">
+          <span className="row__top">
+            <span className="row__title">
+              <span className="tape">#{n}</span>
+              <span className="row__name">{item.title || item.resolution || "unknown"}</span>
+            </span>
+            <span className="badge">{item.label || "N/A"}</span>
+          </span>
+          <span className="row__sub">
+            {item.title ? `${item.resolution || "unknown"} · ` : ""}
+            {item.status || "unknown"}
+            {item.created_at ? ` · ${formatDate(item.created_at)}` : ""}
+          </span>
+          <span className="row__sub" title={id}>
+            {id}
+          </span>
+          {watchedUntil && (
+            <span className="watched" title={`Label disappears in ${daysLeft(watchedUntil)} day(s)`}>
+              Watched · {daysLeft(watchedUntil)}d left
+            </span>
+          )}
         </span>
       </button>
     </li>
@@ -55,12 +85,15 @@ interface Props {
   listState: ListState;
   listError: string;
   activeId: string | null;
+  token: string;
+  watched: Watched;
+  durations: Durations;
   onSelect: (item: StreamItem) => void;
   onReload: () => void;
   onLock: () => void;
 }
 
-export default function StreamList({ items, listState, listError, activeId, onSelect, onReload, onLock }: Props) {
+export default function StreamList({ items, listState, listError, activeId, token, watched, durations, onSelect, onReload, onLock }: Props) {
   const [query, setQuery] = useState("");
   const [label, setLabel] = useState("all");
   const deferredQuery = useDeferredValue(query);
@@ -73,14 +106,14 @@ export default function StreamList({ items, listState, listError, activeId, onSe
     return indexed.filter(({ item }) => {
       if (label !== "all" && (item.label || "N/A") !== label) return false;
       if (!q) return true;
-      return `${item.id} ${item.label ?? ""} ${item.resolution ?? ""} ${item.status ?? ""}`.toLowerCase().includes(q);
+      return `${item.title ?? ""} ${item.id} ${item.label ?? ""} ${item.resolution ?? ""} ${item.status ?? ""}`.toLowerCase().includes(q);
     });
   }, [indexed, deferredQuery, label]);
 
   return (
     <section className="panel list" aria-label="Streams">
       <div className="list__head">
-        <h1 className="list__title">Streams</h1>
+        <h2 className="list__title">Streams</h2>
         <span className="muted">
           {listState === "ready" ? `${visible.length}${visible.length !== items.length ? ` / ${items.length}` : ""}` : ""}
         </span>
@@ -93,7 +126,7 @@ export default function StreamList({ items, listState, listError, activeId, onSe
         <input
           className="input"
           type="search"
-          placeholder="Search id, resolution…"
+          placeholder="Search title, id, resolution…"
           aria-label="Search streams"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -143,7 +176,7 @@ export default function StreamList({ items, listState, listError, activeId, onSe
         {listState === "ready" && visible.length > 0 && (
           <ul className="rows">
             {visible.map(({ item, n }) => (
-              <StreamRow key={String(item.id)} item={item} n={n} active={activeId === String(item.id)} onSelect={onSelect} />
+              <StreamRow key={String(item.id)} item={item} n={n} active={activeId === String(item.id)} token={token} watchedUntil={watched[String(item.id)]} seconds={item.duration ?? durations[String(item.id)]} onSelect={onSelect} />
             ))}
           </ul>
         )}

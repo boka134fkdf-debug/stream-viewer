@@ -58,6 +58,24 @@ export async function decryptUrl(token: string, env: Env): Promise<string | null
   }
 }
 
+// ---------- Title ----------
+
+/** "https://site.com/videos/happy-dog-in-the-world?x=1" -> "Happy dog in the world" (same rule as the offline app). */
+export function titleFromUrl(raw: string): string | null {
+  try {
+    const segs = new URL(raw).pathname.split("/").filter(Boolean);
+    const slug = segs[segs.length - 1];
+    if (!slug) return null;
+    const cleaned = decodeURIComponent(slug)
+      .replace(/\.(html?|php)$/i, "")
+      .replace(/[-_]+/g, " ")
+      .trim();
+    return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : null;
+  } catch {
+    return null;
+  }
+}
+
 // ---------- Scraping ----------
 
 /** Port of find_master_url: first <link rel="preload" href="..."> on the page. */

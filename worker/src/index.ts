@@ -1,4 +1,4 @@
-import { decryptUrl, type Env } from "./resolve";
+import { decryptUrl, titleFromUrl, type Env } from "./resolve";
 
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36";
 
@@ -81,6 +81,40 @@ async function fetchStreamItems(env: Env): Promise<any[]> {
   return payload?.items ?? [];
 }
 
+/**
+ * What the browser gets for the list: no encrypted urls, no segment arrays.
+ * - title: decrypted from item.url (last path segment of the source page)
+ * - thumb: worker-relative /proxy path for the thumbnail image, when the API provides one.
+ *   Accepted sources (encrypted with the Fernet key, or a plain http(s) url):
+ *   item.thumbnail_url | thumbnailUrl | image_url | imageUrl | thumbnail | item.segments.thumbnailUrl
+ */
+async function publicItem(item: any, env: Env) {
+  const out: Record<string, unknown> = {
+    id: item.id,
+    label: item.label,
+    resolution: item.resolution,
+    status: item.status,
+    created_at: item.created_at,
+  };
+  let pageUrl: string | null = null;
+  if (typeof item.url === "string" && item.url) {
+    pageUrl = await decryptUrl(item.url, env);
+    const title = pageUrl ? titleFromUrl(pageUrl) : null;
+    if (title) out.title = title;
+  }
+  const dur = Number(item.duration_seconds ?? item.durationSeconds ?? item.duration ?? item.segments?.durationSeconds);
+  if (Number.isFinite(dur) && dur > 0) out.duration = Math.round(dur);
+  const rawThumb =
+    item.thumbnail_url ?? item.thumbnailUrl ?? item.image_url ?? item.imageUrl ?? item.thumbnail ?? item.segments?.thumbnailUrl;
+  if (typeof rawThumb === "string" && rawThumb) {
+    const imgUrl = /^https?:\/\//i.test(rawThumb) ? rawThumb : await decryptUrl(rawThumb, env);
+    if (imgUrl) {
+      out.thumb = `/proxy?url=${encodeURIComponent(imgUrl)}&img=1` + (pageUrl ? `&ref=${encodeURIComponent(pageUrl)}` : "");
+    }
+  }
+  return out;
+}
+
 interface SyncedSegments {
   segmentUrl: string; // encrypted
   segmentsUrl: string[]; // encrypted
@@ -160,6 +194,15 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
     return json(env, { error: `Upstream ${upstream.status}` }, 502);
   }
 
+  // Thumbnails: pass images through with their real type (segments are never treated as images).
+  if (url.searchParams.get("img") === "1") {
+    const ct = upstream.headers.get("Content-Type") || "";
+    if (!ct.toLowerCase().startsWith("image/")) return json(env, { error: "Not an image" }, 415);
+    return new Response(upstream.body, {
+      headers: { "Content-Type": ct, "Cache-Control": "private, max-age=86400", ...corsHeaders(env) },
+    });
+  }
+
   const isPlaylist =
     targetUrl.pathname.includes(".m3u8") ||
     (upstream.headers.get("Content-Type") || "").includes("mpegurl");
@@ -202,7 +245,8 @@ export default {
 
     try {
       if (req.method === "GET" && url.pathname === "/api/streams") {
-        return json(env, { items: await fetchStreamItems(env) });
+        const items = await fetchStreamItems(env);
+        return json(env, { items: await Promise.all(items.map((it) => publicItem(it, env))) });
       }
 
       const m = url.pathname.match(/^\/api\/streams\/([^/]+)\/resolve$/);

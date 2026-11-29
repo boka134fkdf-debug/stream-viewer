@@ -1,10 +1,15 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch, AuthError, type StreamItem } from "../lib/api";
+import { API_BASE, apiFetch, AuthError, proxyPath, vlcLink, withToken, type StreamItem } from "../lib/api";
+import { formatDuration, loadDurations, saveDuration, type Durations } from "../lib/durations";
+import { loadSettings, saveSettings, type Settings } from "../lib/settings";
+import { loadWatched, markWatched, type Watched } from "../lib/watched";
 import { isUhd } from "../lib/device";
 import { usePlayer } from "../hooks/usePlayer";
 import Player from "./Player";
+import { FilmIcon } from "./Brand";
+import ThemeSwitcher from "./ThemeSwitcher";
 import StreamList, { type ListState } from "./StreamList";
 
 interface Props {
@@ -21,6 +26,34 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
   const [listState, setListState] = useState<ListState>("loading");
   const [listError, setListError] = useState("");
   const [active, setActive] = useState<StreamItem | null>(null);
+
+  const [settings, setSettings] = useState<Settings>({ autoVlc: false });
+  const [watched, setWatched] = useState<Watched>({});
+  useEffect(() => {
+    setSettings(loadSettings());
+    setWatched(loadWatched());
+  }, []);
+  const [durations, setDurations] = useState<Durations>({});
+  useEffect(() => setDurations(loadDurations()), []);
+  const autoVlcRef = useRef(false);
+  autoVlcRef.current = settings.autoVlc;
+
+  // A stream counts as watched once it really starts playing (kept for 7 days).
+  useEffect(() => {
+    if (state.phase === "playing" && active) setWatched(markWatched(String(active.id)));
+  }, [state.phase, active]);
+
+  // Learn each stream's length from the player the first time it loads.
+  useEffect(() => {
+    const v = videoRef.current;
+    if (!v || !active) return;
+    const id = String(active.id);
+    const onDur = () => {
+      if (Number.isFinite(v.duration) && v.duration > 0) setDurations(saveDuration(id, v.duration));
+    };
+    v.addEventListener("durationchange", onDur);
+    return () => v.removeEventListener("durationchange", onDur);
+  }, [active]);
 
   const ticketRef = useRef(0);
   const authFailRef = useRef(onAuthFail);
@@ -62,6 +95,13 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
           actions.fail(data?.error ? String(data.error) : `Could not load stream (HTTP ${res.status})`);
           return;
         }
+        if (autoVlcRef.current) {
+          const url = withToken(API_BASE + proxyPath(data.child_url, data.page_url ?? ""), token);
+          actions.openExternal(url);
+          setWatched(markWatched(String(item.id)));
+          window.location.href = vlcLink(url); // the "Open in VLC again" button covers browsers that block this
+          return;
+        }
         await actions.play({
           childUrl: data.child_url,
           referer: data.page_url ?? "",
@@ -82,19 +122,41 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
   }, [select]);
   const onSelect = useCallback((item: StreamItem) => void selectRef.current(item), []);
 
+  // The API's value wins; otherwise whatever the player learned.
+  const durationOf = (i: StreamItem) => i.duration ?? durations[String(i.id)];
   const activeIndex = active ? items.findIndex((i) => String(i.id) === String(active.id)) : -1;
   const title = active
-    ? `#${activeIndex + 1} · ${active.resolution || "unknown"}`
+    ? active.title || `#${activeIndex + 1} · ${active.resolution || "unknown"}`
     : "No stream selected";
 
   return (
-    <main className="app">
+    <main className="app page-enter">
+      <header className="topbar">
+        <div className="brand">
+          <span className="brand__logo">
+            <FilmIcon />
+          </span>
+          <div>
+            <p className="eyebrow">Private library</p>
+            <h1 className="brand__title">Stream Viewer</h1>
+          </div>
+        </div>
+        <ThemeSwitcher
+          autoVlc={settings.autoVlc}
+          onAutoVlc={(on) => {
+            const next = { ...settings, autoVlc: on };
+            setSettings(next);
+            saveSettings(next);
+          }}
+        />
+      </header>
       <div className="layout">
         <div className="player-col">
           <Player
             videoRef={videoRef}
             state={state}
             title={title}
+            duration={active ? formatDuration(durationOf(active)) : ""}
             badge={active?.label || active?.resolution || "IDLE"}
             onRetry={() => active && void select(active)}
             onResume={actions.resume}
@@ -107,6 +169,9 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
           items={items}
           listState={listState}
           listError={listError}
+          token={token}
+          watched={watched}
+          durations={durations}
           activeId={active ? String(active.id) : null}
           onSelect={onSelect}
           onReload={loadStreams}

@@ -2,12 +2,14 @@
 
 import { useEffect, useState, type RefObject } from "react";
 import type { PlayerState } from "../hooks/usePlayer";
+import { vlcLink } from "../lib/api";
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
   state: PlayerState;
   title: string;
   badge: string;
+  duration?: string;
   onRetry: () => void;
   onResume: () => void;
   /** Skip to the next stream (offered when this one can never play on this device). */
@@ -16,7 +18,7 @@ interface Props {
   getExternalUrl: () => string;
 }
 
-export default function Player({ videoRef, state, title, badge, onRetry, onResume, onNext, getDebug, getExternalUrl }: Props) {
+export default function Player({ videoRef, state, title, badge, duration, onRetry, onResume, onNext, getDebug, getExternalUrl }: Props) {
   const { phase, message, engine, needsTap } = state;
   const [debug, setDebug] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -56,9 +58,22 @@ export default function Player({ videoRef, state, title, badge, onRetry, onResum
       <div className="player__frame">
         <video ref={videoRef} className="player__video" controls={showControls} playsInline preload="metadata" aria-label={title} />
 
-        {phase === "idle" && (
+        {phase === "idle" && !state.external && (
           <div className="overlay overlay--passive">
             <p>{message}</p>
+          </div>
+        )}
+        {phase === "idle" && state.external && (
+          <div className="overlay">
+            <p>{message}</p>
+            <div className="overlay__actions">
+              <a className="btn btn--primary" href={vlcLink(getExternalUrl())}>
+                Open in VLC again
+              </a>
+              <button type="button" className="btn" onClick={copyLink}>
+                {linkCopied ? "Link copied" : "Copy link"}
+              </button>
+            </div>
           </div>
         )}
         {busy && (
@@ -96,7 +111,7 @@ export default function Player({ videoRef, state, title, badge, onRetry, onResum
                 <>
                   <a
                     className="btn"
-                    href={`vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(getExternalUrl())}`}
+                    href={vlcLink(getExternalUrl())}
                   >
                     Open in VLC
                   </a>
@@ -117,10 +132,13 @@ export default function Player({ videoRef, state, title, badge, onRetry, onResum
         <div className="player__meta">
           <strong className="player__title">{title}</strong>
           <span className="player__status" aria-live="polite">
-            {phase === "playing" ? `Playing${engine ? ` · ${engine}` : ""}` : phase === "error" ? "Playback failed" : message}
+            {phase === "playing" ? `Playing${engine ? ` · ${engine}` : ""}` : phase === "error" ? "Playback failed" : state.external ? "Opened in VLC" : message}
           </span>
         </div>
-        <span className="badge">{badge}</span>
+        <span className="player__tags">
+          {duration && <span className="duration">{duration}</span>}
+          <span className="badge">{badge}</span>
+        </span>
       </div>
 
       {debug && <pre className="debug">{debug}</pre>}

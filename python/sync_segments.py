@@ -56,6 +56,10 @@ PAGE_SIZE = 100
 MAX_RETRIES = 3
 
 MAP_URI_RE = re.compile(r'URI="([^"]+)"')
+OG_IMAGE_RE = re.compile(
+    r'<meta\b[^>]*?(?:property|name)\s*=\s*["\'](?:og:image(?::secure_url)?|twitter:image)["\'][^>]*?>', re.I
+)
+CONTENT_RE = re.compile(r'content\s*=\s*["\']([^"\']+)["\']', re.I)
 
 
 @dataclass
@@ -127,6 +131,8 @@ async def push_segments(
     stream_id: str,
     segment_url: str,
     segments_url: list[str],
+    thumbnail_url: str | None = None,
+    duration: float | None = None,
 ) -> None:
     url = f"{api_base_url.rstrip('/')}/streams/{stream_id}/segments"
     body = {
@@ -135,6 +141,11 @@ async def push_segments(
             "segmentsUrl": segments_url,
         }
     }
+    if thumbnail_url:
+        # The viewer's worker reads this back (encrypted). Your API must store the extra field.
+        body["segments"]["thumbnailUrl"] = thumbnail_url
+    if duration:
+        body["segments"]["durationSeconds"] = round(duration)
     await request_with_retry(client, SEGMENTS_HTTP_METHOD, url, json=body)
 
 
@@ -199,6 +210,35 @@ async def collect_segments(
         break
 
     raise RuntimeError("Playlist has no segments")
+
+
+EXTINF_RE = re.compile(r"#EXTINF:([0-9.]+)")
+
+
+async def fetch_duration(client: httpx.AsyncClient, playlist_url: str, referer: str | None) -> float | None:
+    """Total length in seconds = sum of every #EXTINF in the media playlist."""
+    try:
+        headers = {"Referer": referer} if referer else {}
+        resp = await request_with_retry(client, "GET", playlist_url, headers=headers)
+        total = sum(float(x) for x in EXTINF_RE.findall(resp.text))
+        return total or None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+async def find_thumbnail(client: httpx.AsyncClient, page_url: str) -> str | None:
+    """og:image / twitter:image of the source page, or None."""
+    try:
+        resp = await client.get(page_url, headers={"Accept": "text/html"})
+        if resp.status_code != 200:
+            return None
+        for tag in OG_IMAGE_RE.findall(resp.text[:200_000]):
+            m = CONTENT_RE.search(tag)
+            if m:
+                return urljoin(str(resp.url), m.group(1).replace("&amp;", "&"))
+    except Exception:  # noqa: BLE001
+        pass
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -289,15 +329,19 @@ async def sync_one(
                 client, variants, variant, playlist_url, segments, page_url, avoid_av1
             )
 
+            duration = await fetch_duration(client, playlist_url, page_url)
+            thumb = await find_thumbnail(client, page_url)
+            enc_thumb = encrypt_url(thumb) if thumb else None
+
             enc_segment_url = encrypt_url(playlist_url)
             enc_segments = [encrypt_url(s) for s in segments]
 
             if dry_run:
                 print(f"[dry-run] {stream_id}: {len(enc_segments)} segments")
             else:
-                await push_segments(api_base_url, client, stream_id, enc_segment_url, enc_segments)
+                await push_segments(api_base_url, client, stream_id, enc_segment_url, enc_segments, enc_thumb, duration)
 
-            print(f"[ok]   {stream_id}  ({len(enc_segments)} segments, codec={codec})")
+            print(f"[ok]   {stream_id}  ({len(enc_segments)} segments, codec={codec}, thumb={'yes' if enc_thumb else 'no'}, duration={round(duration) if duration else '?'}s)")
             return SyncResult(stream_id, True, len(enc_segments))
         except Exception as exc:  # noqa: BLE001
             msg = f"{type(exc).__name__}: {exc}"

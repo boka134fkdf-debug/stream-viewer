@@ -1,12 +1,17 @@
 "use client";
 
 import { useState } from "react";
+import { FilmIcon } from "./Brand";
+import ThemeSwitcher from "./ThemeSwitcher";
 
 export default function TokenGate({ error, onSubmit }: { error: string; onSubmit: (token: string) => void }) {
   const [draft, setDraft] = useState("");
 
   return (
-    <main className="gate-wrap">
+    <main className="gate-wrap page-enter">
+      <div style={{ position: "fixed", top: "max(12px, env(safe-area-inset-top))", right: 12 }}>
+        <ThemeSwitcher />
+      </div>
       <form
         className="panel gate"
         onSubmit={(e) => {
@@ -15,7 +20,11 @@ export default function TokenGate({ error, onSubmit }: { error: string; onSubmit
           if (t) onSubmit(t);
         }}
       >
-        <h1 className="gate__title">Private viewer</h1>
+        <span className="brand__logo">
+          <FilmIcon />
+        </span>
+        <p className="eyebrow">Private library</p>
+        <h1 className="gate__title">Stream Viewer</h1>
         <label className="gate__label" htmlFor="token">
           Access token
         </label>

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type Hls from "hls.js";
-import { API_BASE } from "../lib/api";
+import { API_BASE, proxyPath, withToken } from "../lib/api";
 import { isApple } from "../lib/device";
 import { loadHls } from "../lib/hls";
 
@@ -16,6 +16,8 @@ export interface PlayerState {
   needsTap: boolean;
   /** Set when retrying cannot help because this device lacks a decoder for the stream. */
   unsupported?: "av1";
+  /** The stream was handed to an external player (VLC). */
+  external?: boolean;
 }
 
 type Fail = (reason: string, final?: boolean, unsupported?: "av1") => void;
@@ -258,13 +260,10 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         return;
       }
 
-      const proxied =
-        `${API_BASE}/proxy?url=${encodeURIComponent(req.childUrl)}` +
-        (req.referer ? `&ref=${encodeURIComponent(req.referer)}` : "");
+      const proxied = API_BASE + proxyPath(req.childUrl, req.referer);
 
       // Token in the query string, so an external player (VLC, Infuse) can open it without headers.
-      externalUrlRef.current = `${proxied}&t=${encodeURIComponent(tokenRef.current)}`;
-      if (externalUrlRef.current.startsWith("/")) externalUrlRef.current = location.origin + externalUrlRef.current;
+      externalUrlRef.current = withToken(proxied, tokenRef.current);
 
       const runEngine = (i: number) => {
         if (attempt !== attemptRef.current) return;
@@ -348,11 +347,23 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
     ].join("\n");
   }, [videoRef]);
 
+  /** Stop the in-page player and remember the url that was handed to VLC. */
+  const openExternal = useCallback(
+    (url: string) => {
+      attemptRef.current++;
+      activeRef.current = false;
+      teardown();
+      externalUrlRef.current = url;
+      setState({ phase: "idle", message: "Opened in VLC", engine: null, needsTap: false, external: true });
+    },
+    [teardown]
+  );
+
   const getExternalUrl = useCallback(() => externalUrlRef.current, []);
 
   const actions = useMemo(
-    () => ({ play, begin, fail, resume, getDebug, getExternalUrl }),
-    [play, begin, fail, resume, getDebug, getExternalUrl]
+    () => ({ play, begin, fail, resume, getDebug, getExternalUrl, openExternal }),
+    [play, begin, fail, resume, getDebug, getExternalUrl, openExternal]
   );
   return { state, actions };
 }
