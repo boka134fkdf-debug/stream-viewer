@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import type { Settings } from "../lib/settings";
 
 export const THEME_KEY = "stream-viewer-theme";
 
@@ -22,12 +23,13 @@ function apply(id: string) {
 
 /** "Color mood" picker, same six moods as the offline library. Saved on this device. */
 export default function ThemeSwitcher({
-  autoVlc,
-  onAutoVlc,
+  settings,
+  onChange,
 }: {
-  autoVlc?: boolean;
-  onAutoVlc?: (on: boolean) => void;
+  settings?: Settings;
+  onChange?: (patch: Partial<Settings>) => void;
 } = {}) {
+  const onAutoVlc = onChange;
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState("cozy");
   const root = useRef<HTMLDivElement>(null);
@@ -77,7 +79,7 @@ export default function ThemeSwitcher({
               </button>
             ))}
           </div>
-          {onAutoVlc && (
+          {settings && onChange && (
             <div className="mood__section">
               <p className="eyebrow">Playback</p>
               <label className="switch">
@@ -85,7 +87,14 @@ export default function ThemeSwitcher({
                   <strong>Open in VLC automatically</strong>
                   <span className="muted">Hand the stream to VLC when you select it. Needed for AV1 on older iPhones.</span>
                 </span>
-                <input type="checkbox" role="switch" checked={!!autoVlc} onChange={(e) => onAutoVlc(e.target.checked)} />
+                <input type="checkbox" role="switch" checked={settings.autoVlc} onChange={(e) => onChange({ autoVlc: e.target.checked })} />
+              </label>
+              <label className="switch">
+                <span>
+                  <strong>Scene preview on the seek bar</strong>
+                  <span className="muted">Builds a filmstrip once per stream in the background. Uses extra data; turn off on slow connections.</span>
+                </span>
+                <input type="checkbox" role="switch" checked={settings.scenePreview} onChange={(e) => onChange({ scenePreview: e.target.checked })} />
               </label>
             </div>
           )}

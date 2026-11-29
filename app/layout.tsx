@@ -9,6 +9,8 @@ export const metadata: Metadata = {
 export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
+  maximumScale: 1,
+  userScalable: false,
   viewportFit: "cover", // draw under the iPhone notch; CSS handles safe areas
   themeColor: "#17131d",
 };

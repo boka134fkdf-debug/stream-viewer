@@ -3,9 +3,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_BASE, apiFetch, AuthError, proxyPath, vlcLink, withToken, type StreamItem } from "../lib/api";
 import { formatDuration, loadDurations, saveDuration, type Durations } from "../lib/durations";
-import { loadSettings, saveSettings, type Settings } from "../lib/settings";
+import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { loadWatched, markWatched, type Watched } from "../lib/watched";
 import { isUhd } from "../lib/device";
+import { useScenePreview, type PreviewSource } from "../hooks/useScenePreview";
 import { usePlayer } from "../hooks/usePlayer";
 import Player from "./Player";
 import { FilmIcon } from "./Brand";
@@ -27,7 +28,7 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
   const [listError, setListError] = useState("");
   const [active, setActive] = useState<StreamItem | null>(null);
 
-  const [settings, setSettings] = useState<Settings>({ autoVlc: false });
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [watched, setWatched] = useState<Watched>({});
   useEffect(() => {
     setSettings(loadSettings());
@@ -54,6 +55,10 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
     v.addEventListener("durationchange", onDur);
     return () => v.removeEventListener("durationchange", onDur);
   }, [active]);
+
+  // Scene thumbnails for the scrub bar (built on this device, cached per stream).
+  const [previewSrc, setPreviewSrc] = useState<PreviewSource | null>(null);
+  const frames = useScenePreview(previewSrc, settings.scenePreview, state.phase === "playing", token);
 
   const ticketRef = useRef(0);
   const authFailRef = useRef(onAuthFail);
@@ -84,6 +89,7 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
     async (item: StreamItem) => {
       const ticket = ++ticketRef.current; // a newer click wins over a slower earlier one
       setActive(item);
+      setPreviewSrc(null);
       actions.begin("Finding stream…");
       try {
         const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/resolve`, {
@@ -102,6 +108,7 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
           window.location.href = vlcLink(url); // the "Open in VLC again" button covers browsers that block this
           return;
         }
+        setPreviewSrc({ key: String(item.id), url: API_BASE + proxyPath(data.child_url, data.page_url ?? "") });
         await actions.play({
           childUrl: data.child_url,
           referer: data.page_url ?? "",
@@ -142,9 +149,9 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
           </div>
         </div>
         <ThemeSwitcher
-          autoVlc={settings.autoVlc}
-          onAutoVlc={(on) => {
-            const next = { ...settings, autoVlc: on };
+          settings={settings}
+          onChange={(patch) => {
+            const next = { ...settings, ...patch };
             setSettings(next);
             saveSettings(next);
           }}
@@ -156,6 +163,7 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
             videoRef={videoRef}
             state={state}
             title={title}
+            frames={frames}
             duration={active ? formatDuration(durationOf(active)) : ""}
             badge={active?.label || active?.resolution || "IDLE"}
             onRetry={() => active && void select(active)}

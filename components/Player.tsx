@@ -1,8 +1,10 @@
 "use client";
 
-import { useEffect, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { PlayerState } from "../hooks/usePlayer";
 import { vlcLink } from "../lib/api";
+import type { FrameSet } from "../lib/hlsFrames";
+import Controls from "./Controls";
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -10,6 +12,7 @@ interface Props {
   title: string;
   badge: string;
   duration?: string;
+  frames?: FrameSet | null;
   onRetry: () => void;
   onResume: () => void;
   /** Skip to the next stream (offered when this one can never play on this device). */
@@ -18,8 +21,9 @@ interface Props {
   getExternalUrl: () => string;
 }
 
-export default function Player({ videoRef, state, title, badge, duration, onRetry, onResume, onNext, getDebug, getExternalUrl }: Props) {
+export default function Player({ videoRef, state, title, badge, duration, frames, onRetry, onResume, onNext, getDebug, getExternalUrl }: Props) {
   const { phase, message, engine, needsTap } = state;
+  const frameRef = useRef<HTMLDivElement>(null);
   const [debug, setDebug] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
@@ -55,9 +59,10 @@ export default function Player({ videoRef, state, title, badge, duration, onRetr
 
   return (
     <section className="player" aria-label="Video player">
-      <div className="player__frame">
-        <video ref={videoRef} className="player__video" controls={showControls} playsInline preload="metadata" aria-label={title} />
+      <div className="player__frame" ref={frameRef}>
+        <video ref={videoRef} className="player__video" playsInline preload="metadata" aria-label={title} />
 
+        {showControls && <Controls videoRef={videoRef} frameRef={frameRef} frames={frames ?? null} />}
         {phase === "idle" && !state.external && (
           <div className="overlay overlay--passive">
             <p>{message}</p>
