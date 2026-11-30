@@ -47,12 +47,6 @@ jobs:
         if: ${{ vars.PRIVATE_PY_REPO != '' }}
         run: cp -n _private/*.py python/
 
-      # - name: Check required modules
-      #   run: |
-      #     for f in handlers.py security.py; do
-      #       test -f "python/$f" || { echo "::error::python/$f is missing. Set the PRIVATE_PY_REPO variable and PRIVATE_REPO_TOKEN secret, or commit the file."; exit 1; }
-      #     done
-
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
@@ -81,4 +75,48 @@ jobs:
           # Empty repo variables arrive as "", which would override the script's defaults.
           [ -z "$STREAM_API_BASE_URL" ] && unset STREAM_API_BASE_URL
           [ -z "$SEGMENTS_HTTP_METHOD" ] && unset SEGMENTS_HTTP_METHOD
-          python -u sync_segments.py "${args[@]}"
+
+          max_attempts=10
+          retry_delay=10
+          for attempt in $(seq 1 "$max_attempts"); do
+            echo "=== Attempt $attempt/$max_attempts ==="
+            set +e
+            python -u sync_segments.py "${args[@]}" 2>&1 | tee run.log
+            status=${PIPESTATUS[0]}
+            set -e
+
+            if [ "$status" -eq 0 ]; then
+              exit 0
+            fi
+
+            if grep -q "No stream variants to select from" run.log; then
+              echo "::warning::Attempt $attempt failed with 'No stream variants'. Retrying in ${retry_delay}s..."
+              sleep "$retry_delay"
+              continue
+            fi
+
+            echo "Failed with a different error (exit $status); not retrying."
+            exit "$status"
+          done
+
+          echo "::error::Still failing with 'No stream variants' after $max_attempts attempts."
+          exit 1
+
+      # - name: Sync segments
+      #   working-directory: python
+      #   env:
+      #     STREAM_URL_ENCRYPTION_KEY: ${{ secrets.STREAM_URL_ENCRYPTION_KEY }}
+      #     STREAM_API_BASE_URL: ${{ vars.STREAM_API_BASE_URL }}
+      #     SEGMENTS_HTTP_METHOD: ${{ vars.SEGMENTS_HTTP_METHOD }}
+      #     STREAM_ID: ${{ inputs.stream_id }}
+      #     DRY_RUN: ${{ inputs.dry_run }}
+      #     ALLOW_AV1: ${{ inputs.allow_av1 }}
+      #   run: |
+      #     args=(--concurrency 3)
+      #     [ -n "$STREAM_ID" ] && args+=(--id "$STREAM_ID")
+      #     [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
+      #     [ "$ALLOW_AV1" = "true" ] && args+=(--allow-av1)
+      #     # Empty repo variables arrive as "", which would override the script's defaults.
+      #     [ -z "$STREAM_API_BASE_URL" ] && unset STREAM_API_BASE_URL
+      #     [ -z "$SEGMENTS_HTTP_METHOD" ] && unset SEGMENTS_HTTP_METHOD
+      #     python -u sync_segments.py "${args[@]}"
