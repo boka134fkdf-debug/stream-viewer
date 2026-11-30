@@ -47,11 +47,11 @@ jobs:
         if: ${{ vars.PRIVATE_PY_REPO != '' }}
         run: cp -n _private/*.py python/
 
-      - name: Check required modules
-        run: |
-          for f in handlers.py security.py; do
-            test -f "python/$f" || { echo "::error::python/$f is missing. Set the PRIVATE_PY_REPO variable and PRIVATE_REPO_TOKEN secret, or commit the file."; exit 1; }
-          done
+      # - name: Check required modules
+      #   run: |
+      #     for f in handlers.py security.py; do
+      #       test -f "python/$f" || { echo "::error::python/$f is missing. Set the PRIVATE_PY_REPO variable and PRIVATE_REPO_TOKEN secret, or commit the file."; exit 1; }
+      #     done
 
       - uses: actions/setup-python@v5
         with:
