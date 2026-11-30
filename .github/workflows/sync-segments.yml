@@ -1,0 +1,84 @@
+name: Sync segments
+
+on:
+  schedule:
+    - cron: "0 */6 * * *" # every 6 hours (UTC). Change to taste.
+  workflow_dispatch:
+    inputs:
+      stream_id:
+        description: "Only this stream id (empty = all streams)"
+        required: false
+        default: ""
+      dry_run:
+        description: "Scrape and encrypt but do not call the API"
+        type: boolean
+        default: false
+      allow_av1:
+        description: "Keep AV1 variants even when H.264/HEVC exists"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+# Never run two syncs at once; let a running one finish.
+concurrency:
+  group: sync-segments
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # handlers.py (the scraper) and security.py (Fernet helpers) are not part of this repo.
+      # Keep them in a PRIVATE repo and pull them in here. Skip this step if you committed them to python/.
+      - name: Fetch private modules
+        if: ${{ vars.PRIVATE_PY_REPO != '' }}
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.PRIVATE_PY_REPO }} # e.g. yourname/stream-tools
+          token: ${{ secrets.PRIVATE_REPO_TOKEN }} # fine-grained PAT, "Contents: read" on that repo only
+          path: _private
+
+      - name: Place private modules next to the script
+        if: ${{ vars.PRIVATE_PY_REPO != '' }}
+        run: cp -n _private/*.py python/
+
+      - name: Check required modules
+        run: |
+          for f in handlers.py security.py; do
+            test -f "python/$f" || { echo "::error::python/$f is missing. Set the PRIVATE_PY_REPO variable and PRIVATE_REPO_TOKEN secret, or commit the file."; exit 1; }
+          done
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: python/requirements.txt
+
+      - name: Install dependencies
+        run: |
+          pip install -r python/requirements.txt
+          if [ -f _private/requirements.txt ]; then pip install -r _private/requirements.txt; fi
+
+      - name: Sync segments
+        working-directory: python
+        env:
+          STREAM_URL_ENCRYPTION_KEY: ${{ secrets.STREAM_URL_ENCRYPTION_KEY }}
+          STREAM_API_BASE_URL: ${{ vars.STREAM_API_BASE_URL }}
+          SEGMENTS_HTTP_METHOD: ${{ vars.SEGMENTS_HTTP_METHOD }}
+          STREAM_ID: ${{ inputs.stream_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
+          ALLOW_AV1: ${{ inputs.allow_av1 }}
+        run: |
+          args=(--concurrency 3)
+          [ -n "$STREAM_ID" ] && args+=(--id "$STREAM_ID")
+          [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
+          [ "$ALLOW_AV1" = "true" ] && args+=(--allow-av1)
+          # Empty repo variables arrive as "", which would override the script's defaults.
+          [ -z "$STREAM_API_BASE_URL" ] && unset STREAM_API_BASE_URL
+          [ -z "$SEGMENTS_HTTP_METHOD" ] && unset SEGMENTS_HTTP_METHOD
+          python -u sync_segments.py "${args[@]}"

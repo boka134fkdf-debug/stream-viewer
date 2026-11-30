@@ -47,7 +47,7 @@ from security import decrypt_url, encrypt_url  # encrypt_url must be the inverse
 
 API_BASE_URL = os.environ.get(
     "STREAM_API_BASE_URL",
-    "https://accounting-helper-service.fastapicloud.dev/api/external",
+    "",
 )
 SEGMENTS_HTTP_METHOD = os.environ.get("SEGMENTS_HTTP_METHOD", "PATCH").upper()
 

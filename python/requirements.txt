@@ -1,0 +1,4 @@
+httpx>=0.27
+cryptography>=42
+# Add whatever your private handlers.py needs (e.g. beautifulsoup4, lxml, curl_cffi), or put
+# them in a requirements.txt next to handlers.py in the private repo; the workflow installs both.
