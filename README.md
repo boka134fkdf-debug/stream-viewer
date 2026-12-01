@@ -35,7 +35,7 @@ The "Sync streams" button calls `POST /api/sync` on the Worker, which triggers `
 3. In `worker/wrangler.toml` set `GITHUB_REPO = "YOUR_USER/YOUR_REPO"` (and `GITHUB_REF` if your branch is not `main`), then `npm run worker:deploy`.
 4. Reuse the existing GitHub Actions variable `NEXT_PUBLIC_API_BASE` for the callback URL; no separate Worker URL variable is needed. Add the GitHub Actions secret `WORKER_SYNC_CALLBACK_SECRET`.
 5. Set the same secret on the Worker with `npx wrangler secret put GITHUB_SYNC_CALLBACK_SECRET --config worker/wrangler.toml`, then redeploy the Worker.
-6. Each run checks only the first stream before syncing. If it hits `No stream variants to select from`, it asks the Worker to dispatch a retry and exits without syncing any streams. Up to five retry runs are allowed; after a successful preflight, that run syncs all streams normally.
+6. Each run checks only the first stream before syncing. If it hits `No stream variants to select from`, it asks the Worker to dispatch a retry and exits without syncing any streams. The Worker allows up to ten retry runs by default; change `GITHUB_SYNC_MAX_RETRIES` in `worker/wrangler.toml` to adjust the cap. After a successful preflight, that run syncs all streams normally.
 7. The workflow's other secrets/variables (`STREAM_URL_ENCRYPTION_KEY`, `PRIVATE_PY_REPO`, ...) are unchanged.
 
 ## Local dev

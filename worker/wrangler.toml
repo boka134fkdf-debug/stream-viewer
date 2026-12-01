@@ -12,6 +12,7 @@ PROXY_ALLOWED_HOSTS = ""
 # Leave empty to disable the button (the Worker answers 503).
 GITHUB_REPO = "boka134fkdf-debug/stream-viewer"
 GITHUB_REF = "main"
+GITHUB_SYNC_MAX_RETRIES = "10"
 
 # Secrets (never put these in this file):
 #   npx wrangler secret put ACCESS_TOKEN --config worker/wrangler.toml

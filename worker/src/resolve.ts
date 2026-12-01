@@ -11,6 +11,8 @@ export interface Env {
   GITHUB_DISPATCH_TOKEN?: string;
   /** Shared secret used by the sync workflow to request a bounded preflight retry. */
   GITHUB_SYNC_CALLBACK_SECRET?: string;
+  /** Maximum number of first-stream preflight action redispatches (defaults to 10). */
+  GITHUB_SYNC_MAX_RETRIES?: string;
   /** "owner/repo" that holds .github/workflows/sync-segments.yml. */
   GITHUB_REPO?: string;
   /** Branch the workflow runs on (default "main"). */

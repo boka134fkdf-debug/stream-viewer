@@ -74,7 +74,7 @@ jobs:
           WORKER_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE }}
           SYNC_RETRY_CALLBACK_SECRET: ${{ secrets.WORKER_SYNC_CALLBACK_SECRET }}
         run: |
-          args=(--concurrency 3)
+          args=(--concurrency 5)
           [ -n "$STREAM_ID" ] && args+=(--id "$STREAM_ID")
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
           [ "$ALLOW_AV1" = "true" ] && args+=(--allow-av1)

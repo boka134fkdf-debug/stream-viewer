@@ -237,7 +237,7 @@ async function handleSync(env: Env): Promise<Response> {
   return await dispatchWorkflow(env);
 }
 
-const MAX_SYNC_RETRIES = 5;
+const DEFAULT_MAX_SYNC_RETRIES = 10;
 
 async function dispatchWorkflow(env: Env, inputs?: Record<string, string>): Promise<Response> {
   const repo = (env.GITHUB_REPO || "").trim();
@@ -301,8 +301,14 @@ async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
   ) {
     return json(env, { error: "Invalid sync retry callback payload." }, 400);
   }
-  if (retryAttempt >= MAX_SYNC_RETRIES) {
-    return json(env, { error: `Preflight retry limit (${MAX_SYNC_RETRIES}) reached.` }, 409);
+
+  const configuredMaxRetries = env.GITHUB_SYNC_MAX_RETRIES?.trim();
+  const maxRetries = configuredMaxRetries ? Number(configuredMaxRetries) : DEFAULT_MAX_SYNC_RETRIES;
+  if (!Number.isSafeInteger(maxRetries) || maxRetries < 0) {
+    return json(env, { error: "GITHUB_SYNC_MAX_RETRIES must be a non-negative integer." }, 503);
+  }
+  if (retryAttempt >= maxRetries) {
+    return json(env, { error: `Preflight retry limit (${maxRetries}) reached.` }, 409);
   }
 
   const result = await dispatchWorkflow(env, {

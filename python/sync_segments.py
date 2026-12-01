@@ -496,7 +496,7 @@ async def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Sync stream segments to the API")
-    parser.add_argument("--concurrency", type=int, default=3, help="parallel streams (default 3)")
+    parser.add_argument("--concurrency", type=int, default=5, help="parallel streams (default 5)")
     parser.add_argument("--id", dest="only_id", default=None, help="sync a single stream id")
     parser.add_argument("--dry-run", action="store_true", help="scrape and encrypt but don't call the API")
     parser.add_argument("--allow-av1", action="store_true", help="keep AV1 variants even when another codec exists")
