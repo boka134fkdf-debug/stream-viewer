@@ -234,6 +234,12 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
 
 /** Triggers the "Sync segments" GitHub Action (workflow_dispatch). The GitHub token never leaves the Worker. */
 async function handleSync(env: Env): Promise<Response> {
+  return await dispatchWorkflow(env);
+}
+
+const MAX_SYNC_RETRIES = 5;
+
+async function dispatchWorkflow(env: Env, inputs?: Record<string, string>): Promise<Response> {
   const repo = (env.GITHUB_REPO || "").trim();
   if (!env.GITHUB_DISPATCH_TOKEN || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
     return json(env, { error: "Sync is not configured on the server (GITHUB_REPO / GITHUB_DISPATCH_TOKEN)." }, 503);
@@ -252,7 +258,7 @@ async function handleSync(env: Env): Promise<Response> {
         "Content-Type": "application/json",
         "User-Agent": "stream-viewer-worker",
       },
-      body: JSON.stringify({ ref }), // no inputs: the workflow defaults apply (all streams, not a dry run)
+      body: JSON.stringify({ ref, ...(inputs ? { inputs } : {}) }),
     }
   );
 
@@ -269,11 +275,67 @@ async function handleSync(env: Env): Promise<Response> {
   return json(env, { error: `GitHub API error ${res.status}` }, 502);
 }
 
+async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
+  const secret = env.GITHUB_SYNC_CALLBACK_SECRET || "";
+  const authorization = req.headers.get("Authorization") || "";
+  if (!secret) return json(env, { error: "Sync callback is not configured on the server." }, 503);
+  if (!authorization.startsWith("Bearer ") || !(await safeEqual(authorization.slice(7), secret))) {
+    return json(env, { error: "Unauthorized" }, 401);
+  }
+
+  let payload: any;
+  try {
+    payload = await req.json();
+  } catch {
+    return json(env, { error: "Invalid JSON callback payload." }, 400);
+  }
+
+  const retryAttempt = payload?.retry_attempt;
+  if (
+    payload?.error !== "No stream variants to select from" ||
+    !Number.isInteger(retryAttempt) ||
+    retryAttempt < 0 ||
+    typeof payload.stream_filter !== "string" ||
+    typeof payload.dry_run !== "boolean" ||
+    typeof payload.allow_av1 !== "boolean"
+  ) {
+    return json(env, { error: "Invalid sync retry callback payload." }, 400);
+  }
+  if (retryAttempt >= MAX_SYNC_RETRIES) {
+    return json(env, { error: `Preflight retry limit (${MAX_SYNC_RETRIES}) reached.` }, 409);
+  }
+
+  const result = await dispatchWorkflow(env, {
+    retry_attempt: String(retryAttempt + 1),
+    stream_id: payload.stream_filter,
+    dry_run: String(payload.dry_run),
+    allow_av1: String(payload.allow_av1),
+  });
+  if (!result.ok) return result;
+  return json(
+    env,
+    {
+      ok: true,
+      retry_attempt: retryAttempt + 1,
+      stream_id: typeof payload.stream_id === "string" ? payload.stream_id : undefined,
+    },
+    202
+  );
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
 
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(env) });
+
+    if (req.method === "POST" && url.pathname === "/api/sync/retry") {
+      try {
+        return await handleSyncRetry(req, env);
+      } catch (err) {
+        return json(env, { error: String((err as Error)?.message || err) }, 500);
+      }
+    }
 
     const presented = await authenticate(req, url, env);
     if (!presented) return json(env, { error: "Unauthorized" }, 401);

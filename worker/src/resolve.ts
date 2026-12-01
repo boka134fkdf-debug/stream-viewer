@@ -9,6 +9,8 @@ export interface Env {
   PROXY_ALLOWED_HOSTS?: string;
   /** Fine-grained GitHub PAT (Actions: read & write on GITHUB_REPO). Worker secret. Enables POST /api/sync. */
   GITHUB_DISPATCH_TOKEN?: string;
+  /** Shared secret used by the sync workflow to request a bounded preflight retry. */
+  GITHUB_SYNC_CALLBACK_SECRET?: string;
   /** "owner/repo" that holds .github/workflows/sync-segments.yml. */
   GITHUB_REPO?: string;
   /** Branch the workflow runs on (default "main"). */
