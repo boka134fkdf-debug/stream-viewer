@@ -321,3 +321,7 @@ html[data-theme="mint"] .play-btn { color: #fff; }
 .preview img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
 .preview span { display: block; padding: 3px 0; text-align: center; font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; color: #fff; background: rgb(0 0 0 / 0.75); }
 .overlay { z-index: 3; }
+
+/* ---------- sync button ---------- */
+.sync { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.sync__msg { font-family: var(--font-mono); font-size: 11px; }

@@ -1,8 +1,7 @@
 name: Sync segments
 
+# Manual only: started from the viewer's "Sync streams" button (Worker POST /api/sync) or the Actions tab.
 on:
-  schedule:
-    - cron: "0 */6 * * *" # every 6 hours (UTC). Change to taste.
   workflow_dispatch:
     inputs:
       stream_id:

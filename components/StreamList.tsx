@@ -5,6 +5,7 @@ import { withToken, type StreamItem } from "../lib/api";
 import { daysLeft, type Watched } from "../lib/watched";
 import { formatDuration, type Durations } from "../lib/durations";
 import { FilmIcon } from "./Brand";
+import SyncButton from "./SyncButton";
 
 export type ListState = "loading" | "ready" | "error";
 
@@ -121,6 +122,8 @@ export default function StreamList({ items, listState, listError, activeId, toke
           Lock
         </button>
       </div>
+
+      <SyncButton token={token} />
 
       <div className="list__tools">
         <input

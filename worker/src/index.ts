@@ -232,6 +232,43 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
   return new Response(req.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: out });
 }
 
+/** Triggers the "Sync segments" GitHub Action (workflow_dispatch). The GitHub token never leaves the Worker. */
+async function handleSync(env: Env): Promise<Response> {
+  const repo = (env.GITHUB_REPO || "").trim();
+  if (!env.GITHUB_DISPATCH_TOKEN || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+    return json(env, { error: "Sync is not configured on the server (GITHUB_REPO / GITHUB_DISPATCH_TOKEN)." }, 503);
+  }
+  const workflow = (env.GITHUB_WORKFLOW || "sync-segments.yml").trim();
+  const ref = (env.GITHUB_REF || "main").trim();
+
+  const res = await fetch(
+    `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
+    {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "Content-Type": "application/json",
+        "User-Agent": "stream-viewer-worker",
+      },
+      body: JSON.stringify({ ref }), // no inputs: the workflow defaults apply (all streams, not a dry run)
+    }
+  );
+
+  if (res.status === 204) return json(env, { ok: true, repo, workflow, ref }, 202);
+  if (res.status === 401 || res.status === 403) {
+    return json(env, { error: "GitHub rejected the token (needs Actions: read & write on the repo)." }, 502);
+  }
+  if (res.status === 404) {
+    return json(env, { error: "Workflow or repo not found. Check GITHUB_REPO, the workflow file name and the token's repo access." }, 502);
+  }
+  if (res.status === 422) {
+    return json(env, { error: `Workflow cannot run on "${ref}". It needs workflow_dispatch on that branch.` }, 502);
+  }
+  return json(env, { error: `GitHub API error ${res.status}` }, 502);
+}
+
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
@@ -282,6 +319,10 @@ export default {
           { error: "No synced segments for this stream. Run sync_segments.py first." },
           404
         );
+      }
+
+      if (req.method === "POST" && url.pathname === "/api/sync") {
+        return await handleSync(env);
       }
 
       if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/proxy") {

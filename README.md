@@ -27,6 +27,14 @@ Note the Worker URL (`https://stream-viewer-api.<you>.workers.dev`).
 3. Settings > Secrets and variables > Actions > Variables: add `NEXT_PUBLIC_API_BASE` = your Worker URL.
 4. Push to `main`. Open the Pages URL, enter your token once (stored in that browser's localStorage).
 
+## Sync button (GitHub Action)
+The "Sync streams" button calls `POST /api/sync` on the Worker, which triggers `.github/workflows/sync-segments.yml`
+(manual only, no cron). Setup:
+1. GitHub > Settings > Developer settings > Fine-grained tokens: access to this repo only, permission **Actions: Read and write**.
+2. `npx wrangler secret put GITHUB_DISPATCH_TOKEN --config worker/wrangler.toml`
+3. In `worker/wrangler.toml` set `GITHUB_REPO = "YOUR_USER/YOUR_REPO"` (and `GITHUB_REF` if your branch is not `main`), then `npm run worker:deploy`.
+4. The workflow's own secrets/variables (`STREAM_URL_ENCRYPTION_KEY`, `PRIVATE_PY_REPO`, ...) are unchanged.
+
 ## Local dev
 ```bash
 echo 'ACCESS_TOKEN=devtoken' > worker/.dev.vars

@@ -7,6 +7,14 @@ export interface Env {
   ALLOWED_ORIGIN: string;
   STREAM_API_BASE_URL: string;
   PROXY_ALLOWED_HOSTS?: string;
+  /** Fine-grained GitHub PAT (Actions: read & write on GITHUB_REPO). Worker secret. Enables POST /api/sync. */
+  GITHUB_DISPATCH_TOKEN?: string;
+  /** "owner/repo" that holds .github/workflows/sync-segments.yml. */
+  GITHUB_REPO?: string;
+  /** Branch the workflow runs on (default "main"). */
+  GITHUB_REF?: string;
+  /** Workflow file name (default "sync-segments.yml"). */
+  GITHUB_WORKFLOW?: string;
 }
 
 export interface Variant {

@@ -8,7 +8,12 @@ ALLOWED_ORIGIN = "https://boka134fkdf-debug.github.io"
 STREAM_API_BASE_URL = "https://accounting-helper-service.fastapicloud.dev/api/external"
 # Optional: comma-separated hostnames the proxy may fetch (leave empty to allow any).
 PROXY_ALLOWED_HOSTS = ""
+# Sync button: the repo that holds .github/workflows/sync-segments.yml, e.g. "yourname/stream-viewer".
+# Leave empty to disable the button (the Worker answers 503).
+GITHUB_REPO = "boka134fkdf-debug/stream-viewer"
+GITHUB_REF = "main"
 
 # Secrets (never put these in this file):
 #   npx wrangler secret put ACCESS_TOKEN --config worker/wrangler.toml
 #   npx wrangler secret put STREAM_URL_ENCRYPTION_KEY --config worker/wrangler.toml   (same Fernet key as security.py)
+#   npx wrangler secret put GITHUB_DISPATCH_TOKEN --config worker/wrangler.toml   (fine-grained PAT, Actions: read & write)

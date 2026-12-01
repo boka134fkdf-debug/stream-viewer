@@ -1,0 +1,221 @@
+diff --git a/.github/workflows/sync-segments.yml b/.github/workflows/sync-segments.yml
+index 268e740..915babc 100644
+--- a/.github/workflows/sync-segments.yml
++++ b/.github/workflows/sync-segments.yml
+@@ -1,8 +1,7 @@
+ name: Sync segments
+ 
++# Manual only: started from the viewer's "Sync streams" button (Worker POST /api/sync) or the Actions tab.
+ on:
+-  schedule:
+-    - cron: "0 */6 * * *" # every 6 hours (UTC). Change to taste.
+   workflow_dispatch:
+     inputs:
+       stream_id:
+diff --git a/README.md b/README.md
+index d346952..bcd089d 100644
+--- a/README.md
++++ b/README.md
+@@ -27,6 +27,14 @@ Note the Worker URL (`https://stream-viewer-api.<you>.workers.dev`).
+ 3. Settings > Secrets and variables > Actions > Variables: add `NEXT_PUBLIC_API_BASE` = your Worker URL.
+ 4. Push to `main`. Open the Pages URL, enter your token once (stored in that browser's localStorage).
+ 
++## Sync button (GitHub Action)
++The "Sync streams" button calls `POST /api/sync` on the Worker, which triggers `.github/workflows/sync-segments.yml`
++(manual only, no cron). Setup:
++1. GitHub > Settings > Developer settings > Fine-grained tokens: access to this repo only, permission **Actions: Read and write**.
++2. `npx wrangler secret put GITHUB_DISPATCH_TOKEN --config worker/wrangler.toml`
++3. In `worker/wrangler.toml` set `GITHUB_REPO = "YOUR_USER/YOUR_REPO"` (and `GITHUB_REF` if your branch is not `main`), then `npm run worker:deploy`.
++4. The workflow's own secrets/variables (`STREAM_URL_ENCRYPTION_KEY`, `PRIVATE_PY_REPO`, ...) are unchanged.
++
+ ## Local dev
+ ```bash
+ echo 'ACCESS_TOKEN=devtoken' > worker/.dev.vars
+diff --git a/app/globals.css b/app/globals.css
+index e48df40..80aacfd 100644
+--- a/app/globals.css
++++ b/app/globals.css
+@@ -321,3 +321,7 @@ html[data-theme="mint"] .play-btn { color: #fff; }
+ .preview img { display: block; width: 100%; aspect-ratio: 16 / 9; object-fit: cover; }
+ .preview span { display: block; padding: 3px 0; text-align: center; font-family: var(--font-mono); font-size: 11px; font-variant-numeric: tabular-nums; color: #fff; background: rgb(0 0 0 / 0.75); }
+ .overlay { z-index: 3; }
++
++/* ---------- sync button ---------- */
++.sync { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
++.sync__msg { font-family: var(--font-mono); font-size: 11px; }
+diff --git a/components/StreamList.tsx b/components/StreamList.tsx
+index a34b49c..9310ec9 100644
+--- a/components/StreamList.tsx
++++ b/components/StreamList.tsx
+@@ -5,6 +5,7 @@ import { withToken, type StreamItem } from "../lib/api";
+ import { daysLeft, type Watched } from "../lib/watched";
+ import { formatDuration, type Durations } from "../lib/durations";
+ import { FilmIcon } from "./Brand";
++import SyncButton from "./SyncButton";
+ 
+ export type ListState = "loading" | "ready" | "error";
+ 
+@@ -122,6 +123,8 @@ export default function StreamList({ items, listState, listError, activeId, toke
+         </button>
+       </div>
+ 
++      <SyncButton token={token} />
++
+       <div className="list__tools">
+         <input
+           className="input"
+diff --git a/components/SyncButton.tsx b/components/SyncButton.tsx
+new file mode 100644
+index 0000000..f9b923f
+--- /dev/null
++++ b/components/SyncButton.tsx
+@@ -0,0 +1,54 @@
++"use client";
++
++import { useEffect, useRef, useState } from "react";
++import { apiFetch, AuthError } from "../lib/api";
++
++type Status = "idle" | "busy" | "done" | "error";
++
++/** Cooldown after a successful trigger, so a double-tap does not queue a second run. */
++const COOLDOWN_MS = 30_000;
++
++/** Starts the "Sync segments" GitHub Action through the Worker (use it when streams have expired). */
++export default function SyncButton({ token }: { token: string }) {
++  const [status, setStatus] = useState<Status>("idle");
++  const [message, setMessage] = useState("");
++  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
++
++  useEffect(
++    () => () => {
++      if (timer.current) clearTimeout(timer.current);
++    },
++    []
++  );
++
++  async function start() {
++    if (status === "busy" || status === "done") return;
++    if (!window.confirm("Start a sync of all streams on GitHub now? It takes a few minutes.")) return;
++    setStatus("busy");
++    setMessage("");
++    try {
++      const res = await apiFetch(token, "/api/sync", { method: "POST" });
++      const data = await res.json().catch(() => ({}));
++      if (!res.ok) throw new Error(data?.error ? String(data.error) : `Could not start sync (HTTP ${res.status})`);
++      setStatus("done");
++      setMessage("Sync started. Reload the list in a few minutes.");
++      timer.current = setTimeout(() => setStatus("idle"), COOLDOWN_MS);
++    } catch (err) {
++      setStatus("error");
++      setMessage(err instanceof AuthError ? "Token rejected. Lock and sign in again." : err instanceof Error ? err.message : String(err));
++    }
++  }
++
++  return (
++    <div className="sync">
++      <button type="button" className="btn" onClick={start} disabled={status === "busy" || status === "done"}>
++        {status === "busy" ? "Starting…" : "Sync streams"}
++      </button>
++      {message && (
++        <span className={"sync__msg " + (status === "error" ? "error" : "muted")} role={status === "error" ? "alert" : "status"}>
++          {message}
++        </span>
++      )}
++    </div>
++  );
++}
+diff --git a/worker/src/index.ts b/worker/src/index.ts
+index 6693060..b0fc8ad 100644
+--- a/worker/src/index.ts
++++ b/worker/src/index.ts
+@@ -232,6 +232,43 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string
+   return new Response(req.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: out });
+ }
+ 
++/** Triggers the "Sync segments" GitHub Action (workflow_dispatch). The GitHub token never leaves the Worker. */
++async function handleSync(env: Env): Promise<Response> {
++  const repo = (env.GITHUB_REPO || "").trim();
++  if (!env.GITHUB_DISPATCH_TOKEN || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
++    return json(env, { error: "Sync is not configured on the server (GITHUB_REPO / GITHUB_DISPATCH_TOKEN)." }, 503);
++  }
++  const workflow = (env.GITHUB_WORKFLOW || "sync-segments.yml").trim();
++  const ref = (env.GITHUB_REF || "main").trim();
++
++  const res = await fetch(
++    `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/dispatches`,
++    {
++      method: "POST",
++      headers: {
++        Authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
++        Accept: "application/vnd.github+json",
++        "X-GitHub-Api-Version": "2022-11-28",
++        "Content-Type": "application/json",
++        "User-Agent": "stream-viewer-worker",
++      },
++      body: JSON.stringify({ ref }), // no inputs: the workflow defaults apply (all streams, not a dry run)
++    }
++  );
++
++  if (res.status === 204) return json(env, { ok: true, repo, workflow, ref }, 202);
++  if (res.status === 401 || res.status === 403) {
++    return json(env, { error: "GitHub rejected the token (needs Actions: read & write on the repo)." }, 502);
++  }
++  if (res.status === 404) {
++    return json(env, { error: "Workflow or repo not found. Check GITHUB_REPO, the workflow file name and the token's repo access." }, 502);
++  }
++  if (res.status === 422) {
++    return json(env, { error: `Workflow cannot run on "${ref}". It needs workflow_dispatch on that branch.` }, 502);
++  }
++  return json(env, { error: `GitHub API error ${res.status}` }, 502);
++}
++
+ export default {
+   async fetch(req: Request, env: Env): Promise<Response> {
+     const url = new URL(req.url);
+@@ -284,6 +321,10 @@ export default {
+         );
+       }
+ 
++      if (req.method === "POST" && url.pathname === "/api/sync") {
++        return await handleSync(env);
++      }
++
+       if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/proxy") {
+         return await handleProxy(req, url, env, queryToken);
+       }
+diff --git a/worker/src/resolve.ts b/worker/src/resolve.ts
+index c425f09..2584cc0 100644
+--- a/worker/src/resolve.ts
++++ b/worker/src/resolve.ts
+@@ -7,6 +7,14 @@ export interface Env {
+   ALLOWED_ORIGIN: string;
+   STREAM_API_BASE_URL: string;
+   PROXY_ALLOWED_HOSTS?: string;
++  /** Fine-grained GitHub PAT (Actions: read & write on GITHUB_REPO). Worker secret. Enables POST /api/sync. */
++  GITHUB_DISPATCH_TOKEN?: string;
++  /** "owner/repo" that holds .github/workflows/sync-segments.yml. */
++  GITHUB_REPO?: string;
++  /** Branch the workflow runs on (default "main"). */
++  GITHUB_REF?: string;
++  /** Workflow file name (default "sync-segments.yml"). */
++  GITHUB_WORKFLOW?: string;
+ }
+ 
+ export interface Variant {
+diff --git a/worker/wrangler.toml b/worker/wrangler.toml
+index 1623aa8..173a87f 100644
+--- a/worker/wrangler.toml
++++ b/worker/wrangler.toml
+@@ -8,7 +8,12 @@ ALLOWED_ORIGIN = "https://boka134fkdf-debug.github.io"
+ STREAM_API_BASE_URL = "https://accounting-helper-service.fastapicloud.dev/api/external"
+ # Optional: comma-separated hostnames the proxy may fetch (leave empty to allow any).
+ PROXY_ALLOWED_HOSTS = ""
++# Sync button: the repo that holds .github/workflows/sync-segments.yml, e.g. "yourname/stream-viewer".
++# Leave empty to disable the button (the Worker answers 503).
++GITHUB_REPO = ""
++GITHUB_REF = "main"
+ 
+ # Secrets (never put these in this file):
+ #   npx wrangler secret put ACCESS_TOKEN --config worker/wrangler.toml
+ #   npx wrangler secret put STREAM_URL_ENCRYPTION_KEY --config worker/wrangler.toml   (same Fernet key as security.py)
++#   npx wrangler secret put GITHUB_DISPATCH_TOKEN --config worker/wrangler.toml   (fine-grained PAT, Actions: read & write)
