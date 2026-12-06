@@ -582,6 +582,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                 currentId={active ? String(active.id) : null}
                 token={token}
                 durations={durations}
+                watched={watched}
                 onSelect={selectFromPlaylist}
               />
             </>
