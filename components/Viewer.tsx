@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
 import { API_BASE, apiFetch, AuthError, proxyPath, vlcLink, withToken, type StreamItem } from "../lib/api";
 import { formatDuration, loadDurations, saveDuration, type Durations } from "../lib/durations";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../lib/settings";
@@ -15,11 +16,15 @@ import StreamList, { type ListState } from "./StreamList";
 
 interface Props {
   token: string;
+  screen: Screen;
   onAuthFail: () => void;
   onLock: () => void;
 }
 
-export default function Viewer({ token, onAuthFail, onLock }: Props) {
+export type Screen = "library" | "player";
+
+export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
+  const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
   const { state, actions } = usePlayer(videoRef, token);
 
@@ -27,6 +32,8 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
   const [listState, setListState] = useState<ListState>("loading");
   const [listError, setListError] = useState("");
   const [active, setActive] = useState<StreamItem | null>(null);
+  const [requestedId, setRequestedId] = useState<string | null>(null);
+  const autoSelectRef = useRef(false);
 
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [watched, setWatched] = useState<Watched>({});
@@ -85,6 +92,12 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
     void loadStreams();
   }, [loadStreams]);
 
+  useEffect(() => {
+    if (screen === "player") {
+      setRequestedId(new URLSearchParams(window.location.search).get("id"));
+    }
+  }, [screen]);
+
   const select = useCallback(
     async (item: StreamItem) => {
       const ticket = ++ticketRef.current; // a newer click wins over a slower earlier one
@@ -122,12 +135,18 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
     [token, actions]
   );
 
-  // Keep the list rows memoised: they always get the same callback identity.
-  const selectRef = useRef(select);
   useEffect(() => {
-    selectRef.current = select;
-  }, [select]);
-  const onSelect = useCallback((item: StreamItem) => void selectRef.current(item), []);
+    if (screen !== "player" || listState !== "ready" || !requestedId || autoSelectRef.current) return;
+    const item = items.find((stream) => String(stream.id) === requestedId);
+    if (!item) return;
+    autoSelectRef.current = true;
+    void select(item);
+  }, [screen, listState, requestedId, items, select]);
+
+  const openPlayer = useCallback(
+    (item: StreamItem) => router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`),
+    [router]
+  );
 
   // The API's value wins; otherwise whatever the player learned.
   const durationOf = (i: StreamItem) => i.duration ?? durations[String(i.id)];
@@ -135,6 +154,12 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
   const title = active
     ? active.title || `#${activeIndex + 1} · ${active.resolution || "unknown"}`
     : "No stream selected";
+  const playNext = useCallback(() => {
+    if (activeIndex < 0 || activeIndex >= items.length - 1) return;
+    const next = items[activeIndex + 1];
+    router.replace(`/watch/?id=${encodeURIComponent(String(next.id))}`);
+    void select(next);
+  }, [activeIndex, items, router, select]);
 
   return (
     <main className="app page-enter">
@@ -144,10 +169,20 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
             <FilmIcon />
           </span>
           <div>
-            <p className="eyebrow">Private library</p>
+            <p className="eyebrow">{screen === "player" ? "Now playing" : "Private library"}</p>
             <h1 className="brand__title">Stream Viewer</h1>
           </div>
         </div>
+        {screen === "player" && (
+          <div className="topbar__actions">
+            <button type="button" className="btn" onClick={() => router.push("/")}>
+              Back to streams
+            </button>
+            <button type="button" className="link-btn" onClick={onLock}>
+              Lock
+            </button>
+          </div>
+        )}
         <ThemeSwitcher
           settings={settings}
           onChange={(patch) => {
@@ -157,34 +192,37 @@ export default function Viewer({ token, onAuthFail, onLock }: Props) {
           }}
         />
       </header>
-      <div className="layout">
-        <div className="player-col">
-          <Player
-            videoRef={videoRef}
-            state={state}
-            title={title}
-            frames={frames}
-            duration={active ? formatDuration(durationOf(active)) : ""}
-            badge={active?.label || active?.resolution || "IDLE"}
-            onRetry={() => active && void select(active)}
-            onResume={actions.resume}
-            onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? () => void select(items[activeIndex + 1]) : undefined}
-            getDebug={actions.getDebug}
-            getExternalUrl={actions.getExternalUrl}
+      <div className={`layout layout--${screen}`}>
+        {screen === "player" ? (
+          <div className="player-col">
+            <Player
+              videoRef={videoRef}
+              state={state}
+              title={title}
+              frames={frames}
+              duration={active ? formatDuration(durationOf(active)) : ""}
+              badge={active?.label || active?.resolution || "IDLE"}
+              onRetry={() => active && void select(active)}
+              onResume={actions.resume}
+              onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? playNext : undefined}
+              getDebug={actions.getDebug}
+              getExternalUrl={actions.getExternalUrl}
+            />
+          </div>
+        ) : (
+          <StreamList
+            items={items}
+            listState={listState}
+            listError={listError}
+            token={token}
+            watched={watched}
+            durations={durations}
+            activeId={active ? String(active.id) : null}
+            onSelect={openPlayer}
+            onReload={loadStreams}
+            onLock={onLock}
           />
-        </div>
-        <StreamList
-          items={items}
-          listState={listState}
-          listError={listError}
-          token={token}
-          watched={watched}
-          durations={durations}
-          activeId={active ? String(active.id) : null}
-          onSelect={onSelect}
-          onReload={loadStreams}
-          onLock={onLock}
-        />
+        )}
       </div>
     </main>
   );

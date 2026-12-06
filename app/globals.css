@@ -164,6 +164,15 @@ button:disabled { cursor: not-allowed; opacity: 0.5; }
 /* ---------- layout ---------- */
 .app { max-width: 1360px; margin: 0 auto; padding: 0 max(12px, env(safe-area-inset-right)) max(16px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left)); }
 .layout { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; align-items: start; }
+.layout.layout--library, .layout.layout--player { grid-template-columns: minmax(0, 1fr); }
+.layout--library .list { max-height: none; }
+.layout--library .list__body { overflow-y: visible; }
+.layout--player .player-col { position: static; width: 100%; max-width: 1100px; margin: 0 auto; padding: 0; background: transparent; }
+.topbar__actions { display: flex; align-items: center; gap: 12px; margin-left: auto; }
+@media (max-width: 600px) {
+  .topbar { flex-wrap: wrap; }
+  .topbar__actions { order: 1; width: 100%; margin-left: 56px; }
+}
 /* Grid items default to min-width:auto, so one long unbroken title would stretch the whole page. */
 .layout > *, .player, .player__meta, .player__bar, .list { min-width: 0; max-width: 100%; }
 .player-col {
