@@ -33,6 +33,38 @@ type SmartSyncState = {
   message: string;
 };
 
+type SyncProgress = {
+  status: "idle" | "queued" | "running" | "completed" | "failed";
+  progress: number;
+  completed: number;
+  total: number;
+  failed: number;
+  message: string;
+  run_id: string | null;
+  scope: "all" | "stream";
+  stream_id: string | null;
+  updated_at: number;
+};
+
+function isSyncProgress(value: unknown): value is SyncProgress {
+  if (!value || typeof value !== "object") return false;
+  const progress = value as Record<string, unknown>;
+  return (
+    ["idle", "queued", "running", "completed", "failed"].includes(String(progress.status)) &&
+    typeof progress.progress === "number" &&
+    progress.progress >= 0 &&
+    progress.progress <= 100 &&
+    Number.isSafeInteger(progress.completed) &&
+    Number.isSafeInteger(progress.total) &&
+    Number.isSafeInteger(progress.failed) &&
+    typeof progress.message === "string" &&
+    (progress.run_id === null || typeof progress.run_id === "string") &&
+    ["all", "stream"].includes(String(progress.scope)) &&
+    (progress.stream_id === null || typeof progress.stream_id === "string") &&
+    typeof progress.updated_at === "number"
+  );
+}
+
 const PREPARED_STREAM_KEY = "stream-viewer-prepared-stream";
 
 function rememberPreparedStream(id: string) {
@@ -68,7 +100,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [watched, setWatched] = useState<Watched>({});
   const [smartSync, setSmartSync] = useState<SmartSyncState | null>(null);
+  const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
+  const [monitoringSync, setMonitoringSync] = useState(false);
   const smartSyncRequestRef = useRef(0);
+  const startupCheckRef = useRef(false);
   useEffect(() => {
     setSettings(loadSettings());
     setWatched(loadWatched());
@@ -105,6 +140,134 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     authFailRef.current = onAuthFail;
   }, [onAuthFail]);
 
+  const readSyncProgress = useCallback(async (): Promise<SyncProgress> => {
+    const res = await apiFetch(token, "/api/sync/progress");
+    const data: unknown = await res.json();
+    if (!res.ok) {
+      const message = data && typeof data === "object" && "error" in data
+        ? String(data.error)
+        : `Could not read sync progress (HTTP ${res.status}).`;
+      throw new Error(message);
+    }
+    if (!isSyncProgress(data)) throw new Error("The Worker returned invalid sync progress.");
+    return data;
+  }, [token]);
+
+  const onSyncStarted = useCallback((scope: "all" | "stream" = "all", streamId: string | null = null) => {
+    setSyncProgress((current) => current && ["queued", "running"].includes(current.status)
+      ? current
+      : {
+          status: "queued",
+          progress: 0,
+          completed: 0,
+          total: 0,
+          failed: 0,
+          message: "Sync queued. Waiting for the GitHub workflow…",
+          run_id: null,
+          scope,
+          stream_id: streamId,
+          updated_at: Date.now(),
+        });
+    setMonitoringSync(true);
+  }, []);
+
+  useEffect(() => {
+    if (!monitoringSync) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let idleChecks = 0;
+    let failedReads = 0;
+    const schedule = (delay: number) => {
+      timer = setTimeout(() => void poll(), delay);
+    };
+    const poll = async () => {
+      try {
+        const latest = await readSyncProgress();
+        if (cancelled) return;
+        failedReads = 0;
+        if (latest.status === "idle") {
+          idleChecks += 1;
+          if (idleChecks < 150) {
+            schedule(2_000);
+            return;
+          }
+          setSyncProgress((current) => current
+            ? { ...current, status: "failed", message: "GitHub has not sent a progress update. Check the Actions run or retry from Settings." }
+            : current);
+          setMonitoringSync(false);
+          return;
+        }
+        idleChecks = 0;
+        setSyncProgress(latest);
+        if (latest.status === "queued" || latest.status === "running") schedule(2_000);
+        else setMonitoringSync(false);
+      } catch (err) {
+        if (cancelled) return;
+        if (err instanceof AuthError) {
+          setMonitoringSync(false);
+          authFailRef.current();
+          return;
+        }
+        failedReads += 1;
+        if (failedReads >= 6) {
+          setSyncProgress((current) => current
+            ? { ...current, message: "Progress updates are temporarily unavailable. The sync may still be running." }
+            : current);
+          setMonitoringSync(false);
+          return;
+        }
+        schedule(3_000);
+      }
+    };
+    void poll();
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [monitoringSync, readSyncProgress]);
+
+  const checkLibraryOnStartup = useCallback(async (item: StreamItem) => {
+    try {
+      const current = await readSyncProgress();
+      if (current.status === "queued" || current.status === "running") {
+        setSyncProgress(current);
+        setMonitoringSync(true);
+        return;
+      }
+
+      const res = await apiFetch(token, "/api/sync/check", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ stream_id: String(item.id) }),
+      });
+      const data: any = await res.json().catch(() => ({}));
+      if (res.status === 202 && data?.syncing === true) {
+        onSyncStarted();
+        return;
+      }
+      if (!res.ok) throw new Error(data?.error ? String(data.error) : `Background stream check failed (HTTP ${res.status}).`);
+      if (data?.ready !== true) throw new Error("The background stream check returned an invalid response.");
+      setSyncProgress(null);
+    } catch (err) {
+      if (err instanceof AuthError) {
+        authFailRef.current();
+        return;
+      }
+      setSyncProgress({
+        status: "failed",
+        progress: 0,
+        completed: 0,
+        total: 0,
+        failed: 0,
+        message: `Background check failed: ${err instanceof Error ? err.message : String(err)}`,
+        run_id: null,
+        scope: "all",
+        stream_id: null,
+        updated_at: Date.now(),
+      });
+    }
+  }, [onSyncStarted, readSyncProgress, token]);
+
   const prepareSelectedStream = useCallback(async (item: StreamItem): Promise<boolean> => {
     const requestId = ++smartSyncRequestRef.current;
     setSmartSync({ item, status: "checking", message: "Checking the stream and its first segment…" });
@@ -121,14 +284,15 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           return true;
         }
         if (res.status === 202 && data?.syncing === true) {
+          onSyncStarted(data.scope === "stream" ? "stream" : "all", data.scope === "stream" ? String(item.id) : null);
           setSmartSync({
             item,
             status: "syncing",
             message: data.deduplicated
-              ? "A sync is already queued or running. Waiting for fresh segments…"
+              ? "A sync is already in progress. Waiting for fresh segments…"
               : "Expired segments found. Syncing this video before playback…",
           });
-          await new Promise<void>((resolve) => setTimeout(resolve, 30_000));
+          await new Promise<void>((resolve) => setTimeout(resolve, 2_000));
           continue;
         }
         throw new Error(data?.error ? String(data.error) : `Could not check stream (HTTP ${res.status}).`);
@@ -148,7 +312,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       }
       return false;
     }
-  }, [token]);
+  }, [onSyncStarted, token]);
 
   const stopSmartSync = useCallback(() => {
     smartSyncRequestRef.current++;
@@ -173,6 +337,12 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   useEffect(() => {
     void loadStreams();
   }, [loadStreams]);
+
+  useEffect(() => {
+    if (screen !== "library" || listState !== "ready" || !items.length || startupCheckRef.current) return;
+    startupCheckRef.current = true;
+    void checkLibraryOnStartup(items[0]);
+  }, [screen, listState, items, checkLibraryOnStartup]);
 
   useEffect(() => {
     if (screen === "player") {
@@ -267,7 +437,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, []);
 
   return (
-    <main className={`app page-enter${screen === "library" ? " app--library" : " app--player"}`} id="home">
+    <main
+      className={`app page-enter${screen === "library" ? " app--library" : " app--player"}${syncProgress && syncProgress.status !== "idle" ? " app--syncing" : ""}`}
+      id="home"
+    >
       <header className="topbar">
         <div className="brand">
           <span className="brand__logo brand__logo--mark">
@@ -296,6 +469,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         <ThemeSwitcher
           settings={settings}
           token={token}
+          onSyncStart={onSyncStarted}
           onChange={(patch) => {
             const next = { ...settings, ...patch };
             setSettings(next);
@@ -305,8 +479,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       </header>
       {screen === "library" && (
         <>
-          <FeaturedHero items={items} token={token} onPlay={openPlayer} onBrowse={browseStreams} />
-          <NewVideos items={items} token={token} onPlay={openPlayer} />
+          <FeaturedHero items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} onBrowse={browseStreams} />
+          <NewVideos items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} />
         </>
       )}
       {smartSync && (
@@ -324,6 +498,46 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             )}
           </div>
         </div>
+      )}
+      {syncProgress && syncProgress.status !== "idle" && (
+        <aside
+          className={`sync-progress sync-progress--${syncProgress.status}`}
+          role={syncProgress.status === "failed" ? "alert" : "status"}
+          aria-live="polite"
+        >
+          <div className="sync-progress__head">
+            <div className="sync-progress__title">
+              <span className="eyebrow">
+                {syncProgress.status === "queued" ? "Getting things ready" :
+                  syncProgress.status === "running" ? "Library sync" :
+                    syncProgress.status === "completed" ? "Sync complete" : "Sync needs attention"}
+              </span>
+              <strong>{syncProgress.scope === "all" ? "Refreshing your library" : "Refreshing a video"}</strong>
+            </div>
+            <span className="sync-progress__value">{syncProgress.progress}%</span>
+            <button type="button" className="sync-progress__dismiss" aria-label="Dismiss sync status" onClick={() => setSyncProgress(null)}>
+              ×
+            </button>
+          </div>
+          <div
+            className="sync-progress__track"
+            role="progressbar"
+            aria-label="GitHub sync progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={syncProgress.progress}
+          >
+            <span style={{ width: `${syncProgress.progress}%` }} />
+          </div>
+          <div className="sync-progress__foot">
+            <span>{syncProgress.message}</span>
+            {syncProgress.total > 0 && (
+              <span className="sync-progress__count">
+                {syncProgress.completed}/{syncProgress.total} videos{syncProgress.failed ? ` · ${syncProgress.failed} failed` : ""}
+              </span>
+            )}
+          </div>
+        </aside>
       )}
       <div className={`layout layout--${screen}`}>
         {screen === "player" ? (

@@ -8,6 +8,7 @@ import { FilmIcon } from "./Brand";
 interface Props {
   items: StreamItem[];
   token: string;
+  loading?: boolean;
   onPlay: (item: StreamItem) => void;
 }
 
@@ -117,7 +118,7 @@ function NewVideoCard({
   );
 }
 
-export default function NewVideos({ items, token, onPlay }: Props) {
+export default function NewVideos({ items, token, loading = false, onPlay }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const latest = useMemo(
     () =>
@@ -130,6 +131,28 @@ export default function NewVideos({ items, token, onPlay }: Props) {
         .slice(0, 10),
     [items]
   );
+
+  if (loading) {
+    return (
+      <section className="new-videos new-videos--loading" aria-labelledby="new-videos-title" aria-busy="true">
+        <div className="new-videos__head">
+          <div>
+            <p className="new-videos__eyebrow">Getting your library ready</p>
+            <h2 className="new-videos__title" id="new-videos-title">New videos</h2>
+          </div>
+        </div>
+        <div className="new-videos__track" role="list" aria-label="Loading new videos">
+          {Array.from({ length: 5 }, (_, index) => (
+            <div key={index} className="new-video-skeleton" role="listitem">
+              <span className="new-video-skeleton__poster" />
+              <span className="new-video-skeleton__line" />
+              <span className="new-video-skeleton__line new-video-skeleton__line--short" />
+            </div>
+          ))}
+        </div>
+      </section>
+    );
+  }
 
   if (latest.length === 0) return null;
 

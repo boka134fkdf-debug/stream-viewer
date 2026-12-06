@@ -71,6 +71,7 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           ALLOW_AV1: ${{ inputs.allow_av1 }}
           SYNC_RETRY_ATTEMPT: ${{ inputs.retry_attempt }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
           WORKER_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE }}
           SYNC_RETRY_CALLBACK_SECRET: ${{ secrets.WORKER_SYNC_CALLBACK_SECRET }}
         run: |
@@ -82,3 +83,23 @@ jobs:
           [ -z "$STREAM_API_BASE_URL" ] && unset STREAM_API_BASE_URL
           [ -z "$SEGMENTS_HTTP_METHOD" ] && unset SEGMENTS_HTTP_METHOD
           python -u sync_segments.py "${args[@]}"
+
+      - name: Report workflow failure to viewer
+        if: ${{ failure() }}
+        env:
+          WORKER_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE }}
+          SYNC_RETRY_CALLBACK_SECRET: ${{ secrets.WORKER_SYNC_CALLBACK_SECRET }}
+          STREAM_ID: ${{ inputs.stream_id }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: |
+          if [ -z "$WORKER_API_BASE_URL" ] || [ -z "$SYNC_RETRY_CALLBACK_SECRET" ]; then
+            echo "::warning::Progress callback is not configured."
+            exit 0
+          fi
+          curl --silent --show-error --fail \
+            --request POST "$WORKER_API_BASE_URL/api/sync/progress" \
+            --header "Authorization: Bearer $SYNC_RETRY_CALLBACK_SECRET" \
+            --header "Content-Type: application/json" \
+            --data "$(jq -nc --arg run_id "$GITHUB_RUN_ID" --arg stream_id "$STREAM_ID" \
+              '{run_id:$run_id,status:"failed",completed:0,total:0,failed:0,message:"GitHub workflow failed before sync completed.",scope:(if $stream_id == "" then "all" else "stream" end),stream_id:(if $stream_id == "" then null else $stream_id end)}')" \
+            || echo "::warning::Could not report sync failure to the viewer."

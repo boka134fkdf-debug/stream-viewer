@@ -238,7 +238,11 @@ export default function StreamList({ items, listState, listError, activeId, toke
         {listState === "loading" && (
           <ul className="stream-cards" aria-busy="true" aria-label="Loading streams">
             {Array.from({ length: PAGE_SIZE }, (_, i) => (
-              <li key={i} className="skeleton" />
+              <li key={i} className="stream-skeleton">
+                <span className="stream-skeleton__poster" />
+                <span className="stream-skeleton__line" />
+                <span className="stream-skeleton__line stream-skeleton__line--short" />
+              </li>
             ))}
           </ul>
         )}

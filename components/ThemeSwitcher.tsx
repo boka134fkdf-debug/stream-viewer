@@ -27,10 +27,12 @@ export default function ThemeSwitcher({
   settings,
   onChange,
   token,
+  onSyncStart,
 }: {
   settings?: Settings;
   onChange?: (patch: Partial<Settings>) => void;
   token?: string;
+  onSyncStart?: () => void;
 } = {}) {
   const onAutoVlc = onChange;
   const [open, setOpen] = useState(false);
@@ -87,7 +89,7 @@ export default function ThemeSwitcher({
               {token && (
                 <>
                   <p className="eyebrow">Library</p>
-                  <SyncButton token={token} />
+                  <SyncButton token={token} onStarted={onSyncStart} />
                 </>
               )}
               <p className="eyebrow">Playback</p>

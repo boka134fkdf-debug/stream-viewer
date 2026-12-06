@@ -80,5 +80,66 @@ class PreflightFirstStreamTests(unittest.IsolatedAsyncioTestCase):
         client.post.assert_not_awaited()
 
 
+class SyncProgressCallbackTests(unittest.IsolatedAsyncioTestCase):
+    async def test_reports_stream_progress_to_worker(self):
+        response = Mock(status_code=202, is_success=True)
+        client = Mock()
+        client.post = AsyncMock(return_value=response)
+
+        with (
+            patch.object(sync_segments, "WORKER_API_BASE_URL", "https://worker.example"),
+            patch.object(sync_segments, "SYNC_RETRY_CALLBACK_SECRET", "callback-secret"),
+            patch.object(sync_segments, "SYNC_RUN_ID", "12345"),
+        ):
+            await sync_segments.report_sync_progress(
+                client,
+                "running",
+                completed=2,
+                total=8,
+                failed=1,
+                message="Processed 2 of 8 stream(s).",
+                scope="all",
+                stream_id=None,
+            )
+
+        client.post.assert_awaited_once_with(
+            "https://worker.example/api/sync/progress",
+            headers={"Authorization": "Bearer callback-secret"},
+            json={
+                "run_id": "12345",
+                "status": "running",
+                "completed": 2,
+                "total": 8,
+                "failed": 1,
+                "message": "Processed 2 of 8 stream(s).",
+                "scope": "all",
+                "stream_id": None,
+            },
+            timeout=10.0,
+        )
+
+    async def test_skips_callback_when_not_running_in_github(self):
+        client = Mock()
+        client.post = AsyncMock()
+
+        with (
+            patch.object(sync_segments, "WORKER_API_BASE_URL", ""),
+            patch.object(sync_segments, "SYNC_RETRY_CALLBACK_SECRET", ""),
+            patch.object(sync_segments, "SYNC_RUN_ID", ""),
+        ):
+            await sync_segments.report_sync_progress(
+                client,
+                "running",
+                completed=0,
+                total=0,
+                failed=0,
+                message="Starting sync.",
+                scope="all",
+                stream_id=None,
+            )
+
+        client.post.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

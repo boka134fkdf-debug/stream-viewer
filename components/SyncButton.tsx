@@ -9,7 +9,7 @@ type Status = "idle" | "busy" | "done" | "error";
 const COOLDOWN_MS = 30_000;
 
 /** Starts the "Sync segments" GitHub Action through the Worker (use it when streams have expired). */
-export default function SyncButton({ token }: { token: string }) {
+export default function SyncButton({ token, onStarted }: { token: string; onStarted?: () => void }) {
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -30,6 +30,7 @@ export default function SyncButton({ token }: { token: string }) {
       const res = await apiFetch(token, "/api/sync", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error ? String(data.error) : `Could not start sync (HTTP ${res.status})`);
+      onStarted?.();
       setStatus("done");
       setMessage(data?.deduplicated ? "A sync is already queued or running; no duplicate was started." : "Sync started. Reload the list in a few minutes.");
       timer.current = setTimeout(() => setStatus("idle"), COOLDOWN_MS);

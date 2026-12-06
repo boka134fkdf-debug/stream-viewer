@@ -9,7 +9,7 @@ export interface Env {
   PROXY_ALLOWED_HOSTS?: string;
   /** Fine-grained GitHub PAT (Actions: read & write on GITHUB_REPO). Worker secret. Enables POST /api/sync. */
   GITHUB_DISPATCH_TOKEN?: string;
-  /** Shared secret used by the sync workflow to request a bounded preflight retry. */
+  /** Shared secret used by the sync workflow for bounded retries and progress callbacks. */
   GITHUB_SYNC_CALLBACK_SECRET?: string;
   /** Maximum number of first-stream preflight action redispatches (defaults to 10). */
   GITHUB_SYNC_MAX_RETRIES?: string;

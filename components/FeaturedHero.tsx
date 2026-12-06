@@ -6,11 +6,12 @@ import { withToken, type StreamItem } from "../lib/api";
 interface Props {
   items: StreamItem[];
   token: string;
+  loading?: boolean;
   onPlay: (item: StreamItem) => void;
   onBrowse: () => void;
 }
 
-export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) {
+export default function FeaturedHero({ items, token, loading = false, onPlay, onBrowse }: Props) {
   const featured = items.slice(0, 5);
   const [index, setIndex] = useState(0);
   const [imageFailed, setImageFailed] = useState(false);
@@ -48,8 +49,9 @@ export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) 
 
   return (
     <section
-      className="hero"
+      className={"hero" + (loading ? " hero--loading" : "")}
       aria-label="Featured streams"
+      aria-busy={loading}
       onPointerEnter={pauseOnMouse}
       onPointerLeave={resumeOnMouse}
     >
@@ -71,28 +73,34 @@ export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) 
       )}
       <div key={item?.id ?? "empty"} className={`hero__content hero__content--${direction}`}>
         <div className="hero__eyebrow">
-          <span className="hero__kicker">{item ? "Featured in your library" : "Your private library"}</span>
+          <span className="hero__kicker">{loading ? "Preparing your library" : item ? "Featured in your library" : "Your private library"}</span>
           {item?.label && <span className="hero__badge">{item.label}</span>}
           {item?.resolution && <span className="hero__detail">{item.resolution}</span>}
         </div>
-        <h2 className="hero__title">{item?.title || (item ? "Untitled stream" : "Your next story starts here")}</h2>
+        <h2 className="hero__title">
+          {loading ? <span className="hero__skeleton-line hero__skeleton-line--title" aria-label="Loading featured video" /> : item?.title || (item ? "Untitled stream" : "Your next story starts here")}
+        </h2>
         <p className="hero__description">
-          {item
+          {loading ? <span className="hero__skeleton-line hero__skeleton-line--description" /> : item
             ? [item.status, item.created_at ? new Date(item.created_at).toLocaleDateString() : ""].filter(Boolean).join(" · ") ||
               "Ready to play from your private library."
             : "Browse your collection and choose something to watch."}
         </p>
-        <div className="hero__actions">
-          {item && (
-            <button type="button" className="hero__play" onClick={() => onPlay(item)}>
-              <span aria-hidden="true">▶</span>
-              Play now
+        {loading ? (
+          <div className="hero__loading-actions" aria-hidden="true"><span /><span /></div>
+        ) : (
+          <div className="hero__actions">
+            {item && (
+              <button type="button" className="hero__play" onClick={() => onPlay(item)}>
+                <span aria-hidden="true">▶</span>
+                Play now
+              </button>
+            )}
+            <button type="button" className="hero__browse" onClick={onBrowse}>
+              Browse streams
             </button>
-          )}
-          <button type="button" className="hero__browse" onClick={onBrowse}>
-            Browse streams
-          </button>
-        </div>
+          </div>
+        )}
         {featured.length > 1 && (
           <div className="hero__dots" role="group" aria-label="Choose featured stream">
             {featured.map((stream, dotIndex) => (

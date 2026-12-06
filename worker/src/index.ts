@@ -276,6 +276,52 @@ async function dispatchWorkflow(env: Env, inputs?: Record<string, string>): Prom
 }
 
 type DispatchMode = "manual" | "automatic" | "retry";
+type SyncProgressStatus = "idle" | "queued" | "running" | "completed" | "failed";
+
+interface SyncProgress {
+  status: SyncProgressStatus;
+  progress: number;
+  completed: number;
+  total: number;
+  failed: number;
+  message: string;
+  run_id: string | null;
+  scope: "all" | "stream";
+  stream_id: string | null;
+  updated_at: number;
+}
+
+function isSyncProgress(value: unknown): value is SyncProgress {
+  if (!value || typeof value !== "object") return false;
+  const progress = value as Record<string, unknown>;
+  return (
+    ["idle", "queued", "running", "completed", "failed"].includes(String(progress.status)) &&
+    typeof progress.progress === "number" &&
+    progress.progress >= 0 &&
+    progress.progress <= 100 &&
+    Number.isSafeInteger(progress.completed) &&
+    Number.isSafeInteger(progress.total) &&
+    Number.isSafeInteger(progress.failed) &&
+    typeof progress.message === "string" &&
+    (progress.run_id === null || typeof progress.run_id === "string") &&
+    ["all", "stream"].includes(String(progress.scope)) &&
+    (progress.stream_id === null || typeof progress.stream_id === "string") &&
+    typeof progress.updated_at === "number"
+  );
+}
+
+const IDLE_SYNC_PROGRESS: SyncProgress = {
+  status: "idle",
+  progress: 0,
+  completed: 0,
+  total: 0,
+  failed: 0,
+  message: "",
+  run_id: null,
+  scope: "all",
+  stream_id: null,
+  updated_at: 0,
+};
 
 async function dispatchCoordinated(
   env: Env,
@@ -327,7 +373,66 @@ export class SyncDispatcher {
   }
 
   async fetch(request: Request): Promise<Response> {
-    if (request.method !== "POST" || new URL(request.url).pathname !== "/dispatch") {
+    const pathname = new URL(request.url).pathname;
+    if (request.method === "GET" && pathname === "/status") {
+      return json(this.env, await this.state.storage.get<SyncProgress>("sync_progress") ?? IDLE_SYNC_PROGRESS);
+    }
+
+    if (request.method === "POST" && pathname === "/progress") {
+      let payload: any;
+      try {
+        payload = await request.json();
+      } catch {
+        return json(this.env, { error: "Invalid progress update." }, 400);
+      }
+      if (
+        !["running", "completed", "failed"].includes(payload?.status) ||
+        typeof payload.run_id !== "string" ||
+        !/^\d+$/.test(payload.run_id) ||
+        !Number.isSafeInteger(payload.completed) ||
+        !Number.isSafeInteger(payload.total) ||
+        !Number.isSafeInteger(payload.failed) ||
+        payload.completed < 0 ||
+        payload.total < 0 ||
+        payload.completed > payload.total ||
+        payload.failed < 0 ||
+        payload.failed > payload.completed ||
+        typeof payload.message !== "string" ||
+        !["all", "stream"].includes(payload.scope) ||
+        (payload.scope === "stream" && (typeof payload.stream_id !== "string" || !payload.stream_id))
+      ) {
+        return json(this.env, { error: "Invalid progress update." }, 400);
+      }
+
+      const progress = await this.state.blockConcurrencyWhile(async () => {
+        const previous = await this.state.storage.get<SyncProgress>("sync_progress");
+        if (previous?.run_id === payload.run_id && ["completed", "failed"].includes(previous.status)) {
+          return previous;
+        }
+        const percentage = payload.status === "completed"
+          ? 100
+          : payload.total > 0
+            ? Math.floor((payload.completed / payload.total) * 100)
+            : 0;
+        const next: SyncProgress = {
+          status: payload.status,
+          progress: percentage,
+          completed: payload.completed,
+          total: payload.total,
+          failed: payload.failed,
+          message: payload.message.slice(0, 240),
+          run_id: payload.run_id,
+          scope: payload.scope === "stream" ? "stream" : "all",
+          stream_id: payload.scope === "stream" ? payload.stream_id : null,
+          updated_at: Date.now(),
+        };
+        await this.state.storage.put("sync_progress", next);
+        return next;
+      });
+      return json(this.env, { ok: true, progress });
+    }
+
+    if (request.method !== "POST" || pathname !== "/dispatch") {
       return json(this.env, { error: "Not found" }, 404);
     }
 
@@ -353,7 +458,7 @@ export class SyncDispatcher {
       ? Object.fromEntries(Object.entries(inputs).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
       : undefined;
     const streamId = mode === "automatic" ? inputValues?.stream_id : undefined;
-    const automaticKey = streamId ? `automatic:${streamId}` : "";
+    const automaticKey = mode === "automatic" ? `automatic:${streamId || "all"}` : "";
     const now = Date.now();
     const guard = await this.state.blockConcurrencyWhile(async () => {
       const recentGlobalDispatch = await this.state.storage.get<number>("last_dispatch");
@@ -374,6 +479,7 @@ export class SyncDispatcher {
     if (guard === "automatic-recent") {
       try {
         if (await hasActiveWorkflow(this.env)) {
+          await this.ensureProgressQueued("automatic", streamId);
           return json(this.env, { ok: true, deduplicated: true, syncing: true, message: "A sync is already queued or running." }, 202);
         }
       } catch (err) {
@@ -381,13 +487,14 @@ export class SyncDispatcher {
       }
       return json(
         this.env,
-        { error: "The recent automatic sync finished, but this stream is still expired. Use manual sync to retry." },
+        { error: "The recent automatic sync finished, but the stream is still expired. Use manual sync to retry." },
         409
       );
     }
 
     try {
       if (mode !== "retry" && (await hasActiveWorkflow(this.env))) {
+        await this.ensureProgressQueued(mode, streamId);
         return json(this.env, { ok: true, deduplicated: true, syncing: true, message: "A sync is already queued or running." }, 202);
       }
       await this.state.blockConcurrencyWhile(async () => {
@@ -396,20 +503,70 @@ export class SyncDispatcher {
           if (automaticKeys.size > 0) await this.state.storage.delete([...automaticKeys.keys()]);
         }
         if (mode === "automatic" && automaticKey) await this.state.storage.put(automaticKey, Date.now());
+        if (mode !== "retry") {
+          const queued: SyncProgress = {
+            status: "queued",
+            progress: 0,
+            completed: 0,
+            total: 0,
+            failed: 0,
+            message: "Sync queued. Waiting for the GitHub workflow…",
+            run_id: null,
+            scope: mode === "automatic" && streamId ? "stream" : "all",
+            stream_id: mode === "automatic" && streamId ? streamId : null,
+            updated_at: Date.now(),
+          };
+          await this.state.storage.put("sync_progress", queued);
+        }
       });
       const result = await dispatchWorkflow(this.env, inputValues);
-      if (!result.ok) await this.clearGuard(automaticKey);
+      if (!result.ok) await this.clearGuard(automaticKey, "GitHub could not start the sync workflow.");
       return result;
     } catch (err) {
-      await this.clearGuard(automaticKey);
+      await this.clearGuard(automaticKey, err instanceof Error ? err.message : String(err));
       return json(this.env, { error: err instanceof Error ? err.message : String(err) }, 502);
     }
   }
 
-  private async clearGuard(automaticKey: string): Promise<void> {
+  private async clearGuard(automaticKey: string, message: string): Promise<void> {
     await this.state.blockConcurrencyWhile(async () => {
       await this.state.storage.delete("last_dispatch");
       if (automaticKey) await this.state.storage.delete(automaticKey);
+      const failed: SyncProgress = {
+        status: "failed",
+        progress: 0,
+        completed: 0,
+        total: 0,
+        failed: 0,
+        message: message.slice(0, 240),
+        run_id: null,
+        scope: automaticKey === "automatic:all" || !automaticKey ? "all" : "stream",
+        stream_id: automaticKey.startsWith("automatic:") && automaticKey !== "automatic:all"
+          ? automaticKey.slice("automatic:".length)
+          : null,
+        updated_at: Date.now(),
+      };
+      await this.state.storage.put("sync_progress", failed);
+    });
+  }
+
+  private async ensureProgressQueued(mode: DispatchMode, streamId?: string): Promise<void> {
+    await this.state.blockConcurrencyWhile(async () => {
+      const current = await this.state.storage.get<SyncProgress>("sync_progress");
+      if (current?.status === "queued" || current?.status === "running") return;
+      const queued: SyncProgress = {
+        status: "queued",
+        progress: 0,
+        completed: 0,
+        total: 0,
+        failed: 0,
+        message: "A GitHub sync is already running. Waiting for progress updates…",
+        run_id: null,
+        scope: mode === "automatic" && streamId ? "stream" : "all",
+        stream_id: mode === "automatic" && streamId ? streamId : null,
+        updated_at: Date.now(),
+      };
+      await this.state.storage.put("sync_progress", queued);
     });
   }
 }
@@ -478,27 +635,119 @@ async function isStreamExpired(
   return false;
 }
 
-async function startAutomaticSync(env: Env, streamId: string): Promise<Response> {
-  const result = await dispatchCoordinated(env, { stream_id: streamId }, "automatic");
+async function startAutomaticSync(env: Env, streamId?: string): Promise<Response> {
+  const result = await dispatchCoordinated(
+    env,
+    streamId ? { stream_id: streamId } : undefined,
+    "automatic"
+  );
   const data: any = await result.json();
   if (!result.ok) return json(env, data, result.status);
   return json(env, { syncing: true, deduplicated: data?.deduplicated === true }, 202);
 }
 
-async function prepareStream(env: Env, streamId: string): Promise<Response> {
+async function checkStreamAndMaybeSync(env: Env, streamId: string, syncAll: boolean): Promise<Response> {
+  if (env.SYNC_DISPATCHER) {
+    const progress = await getSyncProgress(env);
+    if (
+      (progress.status === "queued" || progress.status === "running") &&
+      (progress.scope === "all" || progress.stream_id === streamId)
+    ) {
+      return json(env, { syncing: true, deduplicated: true, scope: progress.scope }, 202);
+    }
+  }
+
   const items = await fetchStreamItems(env);
   const item = items.find((entry) => String(entry?.id) === streamId);
   if (!item) return json(env, { error: "Stream ID not found." }, 404);
+
   if (typeof item.url !== "string" || !item.url) return json(env, { error: "Item missing encrypted url." }, 400);
 
   const pageUrl = await decryptUrl(item.url, env);
   if (!pageUrl) return json(env, { error: "Could not decrypt stream url." }, 400);
   const segments = await fetchSegments(env, streamId, item);
-  if (!segments) return await startAutomaticSync(env, streamId);
+  if (!segments) return await startAutomaticSync(env, syncAll ? undefined : streamId);
   const playlistUrl = await decryptUrl(segments.segmentUrl, env);
   if (!playlistUrl) return json(env, { error: "Could not decrypt segmentUrl." }, 400);
-  if (await isStreamExpired(env, playlistUrl, pageUrl)) return await startAutomaticSync(env, streamId);
+  if (await isStreamExpired(env, playlistUrl, pageUrl)) {
+    return await startAutomaticSync(env, syncAll ? undefined : streamId);
+  }
   return json(env, { ready: true });
+}
+
+async function handleSyncProgressCallback(req: Request, env: Env): Promise<Response> {
+  const secret = env.GITHUB_SYNC_CALLBACK_SECRET || "";
+  const authorization = req.headers.get("Authorization") || "";
+  if (!secret) return json(env, { error: "Sync callback is not configured on the server." }, 503);
+  if (!authorization.startsWith("Bearer ") || !(await safeEqual(authorization.slice(7), secret))) {
+    return json(env, { error: "Unauthorized" }, 401);
+  }
+
+  if (!env.SYNC_DISPATCHER) return json(env, { error: "Sync progress storage is not configured." }, 503);
+  let payload: any;
+  try {
+    payload = await req.json();
+  } catch {
+    return json(env, { error: "Invalid progress callback payload." }, 400);
+  }
+  if (
+    !["running", "completed", "failed"].includes(payload?.status) ||
+    typeof payload.run_id !== "string" ||
+    !/^\d+$/.test(payload.run_id) ||
+    !Number.isSafeInteger(payload.completed) ||
+    !Number.isSafeInteger(payload.total) ||
+    !Number.isSafeInteger(payload.failed) ||
+    payload.completed < 0 ||
+    payload.total < 0 ||
+    payload.completed > payload.total ||
+    payload.failed < 0 ||
+    payload.failed > payload.completed ||
+    typeof payload.message !== "string" ||
+    !["all", "stream"].includes(payload.scope) ||
+    (payload.scope === "stream" && (typeof payload.stream_id !== "string" || !payload.stream_id))
+  ) {
+    return json(env, { error: "Invalid progress callback payload." }, 400);
+  }
+
+  const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+  const response = await env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/progress", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const data: any = await response.json();
+  return json(env, data, response.status);
+}
+
+async function getSyncProgress(env: Env): Promise<SyncProgress> {
+  if (!env.SYNC_DISPATCHER) throw new Error("Sync progress storage is not configured.");
+  const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+  const response = await env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/status");
+  if (!response.ok) throw new Error(`Could not read sync progress (HTTP ${response.status}).`);
+  const data: unknown = await response.json();
+  if (!isSyncProgress(data)) throw new Error("Sync progress storage returned an invalid response.");
+  return data;
+}
+
+async function readSyncProgress(env: Env): Promise<Response> {
+  try {
+    return json(env, await getSyncProgress(env));
+  } catch (err) {
+    return json(env, { error: err instanceof Error ? err.message : String(err) }, 503);
+  }
+}
+
+async function handleStartupSyncCheck(req: Request, env: Env): Promise<Response> {
+  let payload: any;
+  try {
+    payload = await req.json();
+  } catch {
+    return json(env, { error: "Invalid startup check payload." }, 400);
+  }
+  if (typeof payload?.stream_id !== "string" || !payload.stream_id) {
+    return json(env, { error: "A stream_id is required for the startup check." }, 400);
+  }
+  return await checkStreamAndMaybeSync(env, payload.stream_id, true);
 }
 
 async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
@@ -568,6 +817,13 @@ export default {
         return json(env, { error: String((err as Error)?.message || err) }, 500);
       }
     }
+    if (req.method === "POST" && url.pathname === "/api/sync/progress") {
+      try {
+        return await handleSyncProgressCallback(req, env);
+      } catch (err) {
+        return json(env, { error: String((err as Error)?.message || err) }, 500);
+      }
+    }
 
     const presented = await authenticate(req, url, env);
     if (!presented) return json(env, { error: "Unauthorized" }, 401);
@@ -580,10 +836,17 @@ export default {
         return json(env, { items: await Promise.all(items.map((it) => publicItem(it, env))) });
       }
 
+      if (req.method === "GET" && url.pathname === "/api/sync/progress") {
+        return await readSyncProgress(env);
+      }
+      if (req.method === "POST" && url.pathname === "/api/sync/check") {
+        return await handleStartupSyncCheck(req, env);
+      }
+
       const m = url.pathname.match(/^\/api\/streams\/([^/]+)\/resolve$/);
       const prepare = url.pathname.match(/^\/api\/streams\/([^/]+)\/prepare$/);
       if (req.method === "POST" && prepare) {
-        return await prepareStream(env, decodeURIComponent(prepare[1]));
+        return await checkStreamAndMaybeSync(env, decodeURIComponent(prepare[1]), false);
       }
 
       if (req.method === "POST" && m) {

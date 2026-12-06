@@ -26,3 +26,4 @@ new_sqlite_classes = ["SyncDispatcher"]
 #   npx wrangler secret put ACCESS_TOKEN --config worker/wrangler.toml
 #   npx wrangler secret put STREAM_URL_ENCRYPTION_KEY --config worker/wrangler.toml   (same Fernet key as security.py)
 #   npx wrangler secret put GITHUB_DISPATCH_TOKEN --config worker/wrangler.toml   (fine-grained PAT, Actions: read & write)
+#   npx wrangler secret put GITHUB_SYNC_CALLBACK_SECRET --config worker/wrangler.toml   (same as WORKER_SYNC_CALLBACK_SECRET in Actions)

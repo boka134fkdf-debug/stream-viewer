@@ -66,6 +66,7 @@ SYNC_RETRY_ATTEMPT = int(os.environ.get("SYNC_RETRY_ATTEMPT", "0"))
 SYNC_STREAM_ID = os.environ.get("STREAM_ID", "")
 SYNC_DRY_RUN = os.environ.get("DRY_RUN", "false").lower() == "true"
 SYNC_ALLOW_AV1 = os.environ.get("ALLOW_AV1", "false").lower() == "true"
+SYNC_RUN_ID = os.environ.get("GITHUB_RUN_ID", "")
 
 MAP_URI_RE = re.compile(r'URI="([^"]+)"')
 OG_IMAGE_RE = re.compile(
@@ -135,6 +136,47 @@ async def fetch_all_streams(api_base_url: str, client: httpx.AsyncClient) -> lis
             break
         page += 1
     return all_items
+
+
+async def report_sync_progress(
+    client: httpx.AsyncClient,
+    status: str,
+    completed: int,
+    total: int,
+    failed: int,
+    message: str,
+    scope: str,
+    stream_id: str | None,
+) -> None:
+    """Best-effort progress callback; a reporting outage must not cancel the stream sync."""
+    if not WORKER_API_BASE_URL and not SYNC_RETRY_CALLBACK_SECRET and not SYNC_RUN_ID:
+        return
+    if not WORKER_API_BASE_URL or not SYNC_RETRY_CALLBACK_SECRET or not SYNC_RUN_ID:
+        print("[progress] callback settings are incomplete; progress will not be reported.", file=sys.stderr, flush=True)
+        return
+
+    try:
+        response = await client.post(
+            f"{WORKER_API_BASE_URL}/api/sync/progress",
+            headers={"Authorization": f"Bearer {SYNC_RETRY_CALLBACK_SECRET}"},
+            json={
+                "run_id": SYNC_RUN_ID,
+                "status": status,
+                "completed": completed,
+                "total": total,
+                "failed": failed,
+                "message": message,
+                "scope": scope,
+                "stream_id": stream_id if scope == "stream" else None,
+            },
+            timeout=10.0,
+        )
+    except httpx.HTTPError as exc:
+        print(f"[progress] callback failed: {exc}", file=sys.stderr, flush=True)
+        return
+
+    if not response.is_success:
+        print(f"[progress] callback rejected (HTTP {response.status_code}).", file=sys.stderr, flush=True)
 
 
 async def push_segments(
@@ -479,19 +521,56 @@ async def main(
         if items and await preflight_first_stream(client, items[0], retry_attempt):
             return 0
 
-        sem = asyncio.Semaphore(concurrency)
-        results = await asyncio.gather(
-            *(sync_one(api_base_url, client, item, sem, dry_run, avoid_av1) for item in items)
+        scope = "stream" if only_id else "all"
+        await report_sync_progress(
+            client,
+            "running",
+            completed=0,
+            total=len(items),
+            failed=0,
+            message=f"Starting sync for {len(items)} stream(s).",
+            scope=scope,
+            stream_id=only_id,
         )
+        sem = asyncio.Semaphore(concurrency)
+        tasks = [
+            asyncio.create_task(sync_one(api_base_url, client, item, sem, dry_run, avoid_av1))
+            for item in items
+        ]
+        results: list[SyncResult] = []
+        for task in asyncio.as_completed(tasks):
+            results.append(await task)
+            completed = len(results)
+            failed = sum(1 for result in results if not result.ok)
+            await report_sync_progress(
+                client,
+                "running",
+                completed=completed,
+                total=len(items),
+                failed=failed,
+                message=f"Processed {completed} of {len(items)} stream(s).",
+                scope=scope,
+                stream_id=only_id,
+            )
 
-    summary = Summary(list(results))
-    print(f"\nDone. success={summary.success} failed={summary.failed}")
-    if summary.failed:
-        print("Failed streams:")
-        for r in summary.results:
-            if not r.ok:
-                print(f"  - {r.stream_id}: {r.error}")
-    return 1 if summary.failed else 0
+        summary = Summary(list(results))
+        print(f"\nDone. success={summary.success} failed={summary.failed}")
+        if summary.failed:
+            print("Failed streams:")
+            for r in summary.results:
+                if not r.ok:
+                    print(f"  - {r.stream_id}: {r.error}")
+        await report_sync_progress(
+            client,
+            "failed" if summary.failed else "completed",
+            completed=len(results),
+            total=len(items),
+            failed=summary.failed,
+            message=f"Sync finished with {summary.success} successful and {summary.failed} failed stream(s).",
+            scope="stream" if only_id else "all",
+            stream_id=only_id,
+        )
+        return 1 if summary.failed else 0
 
 
 if __name__ == "__main__":
