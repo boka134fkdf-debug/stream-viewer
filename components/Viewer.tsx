@@ -13,6 +13,8 @@ import Player from "./Player";
 import { FilmIcon } from "./Brand";
 import ThemeSwitcher from "./ThemeSwitcher";
 import StreamList, { type ListState } from "./StreamList";
+import FeaturedHero from "./FeaturedHero";
+import BottomNav from "./BottomNav";
 
 interface Props {
   token: string;
@@ -161,18 +163,31 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     void select(next);
   }, [activeIndex, items, router, select]);
 
+  const browseStreams = useCallback(() => {
+    document.getElementById("streams")?.scrollIntoView({ behavior: "smooth" });
+  }, []);
+
+  const focusSearch = useCallback(() => {
+    document.getElementById("stream-search")?.focus();
+  }, []);
+
   return (
-    <main className="app page-enter">
+    <main className={`app page-enter${screen === "library" ? " app--library" : " app--player"}`} id="home">
       <header className="topbar">
         <div className="brand">
-          <span className="brand__logo">
+          <span className="brand__logo brand__logo--mark">
             <FilmIcon />
           </span>
           <div>
-            <p className="eyebrow">{screen === "player" ? "Now playing" : "Private library"}</p>
-            <h1 className="brand__title">Stream Viewer</h1>
+            <p className="eyebrow">{screen === "player" ? "Now playing" : "Private collection"}</p>
+            <h1 className="brand__title">{screen === "player" ? "Stream Viewer" : "STREAM VIEWER"}</h1>
           </div>
         </div>
+        {screen === "library" && (
+          <button type="button" className="search-button" aria-label="Search streams" onClick={focusSearch}>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></svg>
+          </button>
+        )}
         {screen === "player" && (
           <div className="topbar__actions">
             <button type="button" className="btn" onClick={() => router.push("/")}>
@@ -192,6 +207,9 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           }}
         />
       </header>
+      {screen === "library" && (
+        <FeaturedHero items={items} token={token} onPlay={openPlayer} onBrowse={browseStreams} />
+      )}
       <div className={`layout layout--${screen}`}>
         {screen === "player" ? (
           <div className="player-col">
@@ -220,10 +238,16 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             activeId={active ? String(active.id) : null}
             onSelect={openPlayer}
             onReload={loadStreams}
-            onLock={onLock}
           />
         )}
       </div>
+      {screen === "library" && (
+        <BottomNav
+          onHome={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+          onStreams={browseStreams}
+          onAccount={onLock}
+        />
+      )}
     </main>
   );
 }

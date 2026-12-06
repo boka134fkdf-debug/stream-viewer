@@ -1,0 +1,78 @@
+"use client";
+
+import { useEffect, useState } from "react";
+import { withToken, type StreamItem } from "../lib/api";
+
+interface Props {
+  items: StreamItem[];
+  token: string;
+  onPlay: (item: StreamItem) => void;
+  onBrowse: () => void;
+}
+
+export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) {
+  const featured = items.slice(0, 5);
+  const [index, setIndex] = useState(0);
+  const [imageFailed, setImageFailed] = useState(false);
+
+  useEffect(() => {
+    setIndex((current) => Math.min(current, Math.max(0, featured.length - 1)));
+    setImageFailed(false);
+  }, [featured.length]);
+
+  const item = featured[index];
+  const image = item?.thumb && !imageFailed ? withToken(item.thumb, token) : null;
+
+  return (
+    <section className="hero" aria-label="Featured streams">
+      {image ? (
+        // eslint-disable-next-line @next/next/no-img-element
+        <img className="hero__image" src={image} alt="" fetchPriority="high" onError={() => setImageFailed(true)} />
+      ) : (
+        <div className="hero__art" aria-hidden="true" />
+      )}
+      <div className="hero__content">
+        <div className="hero__eyebrow">
+          <span className="hero__kicker">{item ? "Featured in your library" : "Your private library"}</span>
+          {item?.label && <span className="hero__badge">{item.label}</span>}
+          {item?.resolution && <span className="hero__detail">{item.resolution}</span>}
+        </div>
+        <h2 className="hero__title">{item?.title || (item ? "Untitled stream" : "Your next story starts here")}</h2>
+        <p className="hero__description">
+          {item
+            ? [item.status, item.created_at ? new Date(item.created_at).toLocaleDateString() : ""].filter(Boolean).join(" · ") ||
+              "Ready to play from your private library."
+            : "Browse your collection and choose something to watch."}
+        </p>
+        <div className="hero__actions">
+          {item && (
+            <button type="button" className="hero__play" onClick={() => onPlay(item)}>
+              <span aria-hidden="true">▶</span>
+              Play now
+            </button>
+          )}
+          <button type="button" className="hero__browse" onClick={onBrowse}>
+            Browse streams
+          </button>
+        </div>
+        {featured.length > 1 && (
+          <div className="hero__dots" role="group" aria-label="Choose featured stream">
+            {featured.map((stream, dotIndex) => (
+              <button
+                key={String(stream.id)}
+                type="button"
+                className={"hero__dot" + (dotIndex === index ? " hero__dot--active" : "")}
+                aria-label={`Show featured stream ${dotIndex + 1}: ${stream.title || stream.resolution || "Untitled"}`}
+                aria-pressed={dotIndex === index}
+                onClick={() => {
+                  setImageFailed(false);
+                  setIndex(dotIndex);
+                }}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

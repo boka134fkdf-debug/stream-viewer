@@ -12,7 +12,7 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: "cover", // draw under the iPhone notch; CSS handles safe areas
-  themeColor: "#17131d",
+  themeColor: "#0a0c12",
 };
 
 // Apply the saved colour mood before first paint, so there is no flash of the default theme.

@@ -6,7 +6,7 @@ import type { Settings } from "../lib/settings";
 export const THEME_KEY = "stream-viewer-theme";
 
 const THEMES = [
-  { id: "cozy", label: "Cozy", swatch: "#e9a6bd", bar: "#17131d" },
+  { id: "cozy", label: "Midnight", swatch: "#e8b64a", bar: "#0a0c12" },
   { id: "light", label: "Light", swatch: "#bf5b7e", bar: "#fff8fa" },
   { id: "lavender", label: "Lavender", swatch: "#bea4f5", bar: "#191627" },
   { id: "ocean", label: "Ocean", swatch: "#69c9dd", bar: "#0f1b27" },
