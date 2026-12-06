@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type PointerEvent } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 
 interface Props {
@@ -14,22 +14,57 @@ export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) 
   const featured = items.slice(0, 5);
   const [index, setIndex] = useState(0);
   const [imageFailed, setImageFailed] = useState(false);
+  const [paused, setPaused] = useState(false);
 
   useEffect(() => {
     setIndex((current) => Math.min(current, Math.max(0, featured.length - 1)));
-    setImageFailed(false);
   }, [featured.length]);
 
   const item = featured[index];
+  useEffect(() => setImageFailed(false), [item?.id]);
+
+  useEffect(() => {
+    if (paused || featured.length < 2) return;
+    const timer = setInterval(() => {
+      setIndex((current) => (current + 1) % featured.length);
+    }, 6000);
+    return () => clearInterval(timer);
+  }, [featured.length, paused]);
+
   const image = item?.thumb && !imageFailed ? withToken(item.thumb, token) : null;
+  const changeSlide = (nextIndex: number) => {
+    setImageFailed(false);
+    setIndex((nextIndex + featured.length) % featured.length);
+  };
+  const pauseOnMouse = (event: PointerEvent<HTMLElement>) => {
+    if (event.pointerType === "mouse") setPaused(true);
+  };
+  const resumeOnMouse = (event: PointerEvent<HTMLElement>) => {
+    if (event.pointerType === "mouse") setPaused(false);
+  };
 
   return (
-    <section className="hero" aria-label="Featured streams">
+    <section
+      className="hero"
+      aria-label="Featured streams"
+      onPointerEnter={pauseOnMouse}
+      onPointerLeave={resumeOnMouse}
+    >
       {image ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img className="hero__image" src={image} alt="" fetchPriority="high" onError={() => setImageFailed(true)} />
+        <img key={item?.id} className="hero__image" src={image} alt="" fetchPriority="high" onError={() => setImageFailed(true)} />
       ) : (
         <div className="hero__art" aria-hidden="true" />
+      )}
+      {featured.length > 1 && (
+        <>
+          <button type="button" className="hero__arrow hero__arrow--prev" aria-label="Previous featured stream" onClick={() => changeSlide(index - 1)}>
+            ‹
+          </button>
+          <button type="button" className="hero__arrow hero__arrow--next" aria-label="Next featured stream" onClick={() => changeSlide(index + 1)}>
+            ›
+          </button>
+        </>
       )}
       <div className="hero__content">
         <div className="hero__eyebrow">
@@ -64,10 +99,7 @@ export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) 
                 className={"hero__dot" + (dotIndex === index ? " hero__dot--active" : "")}
                 aria-label={`Show featured stream ${dotIndex + 1}: ${stream.title || stream.resolution || "Untitled"}`}
                 aria-pressed={dotIndex === index}
-                onClick={() => {
-                  setImageFailed(false);
-                  setIndex(dotIndex);
-                }}
+                onClick={() => changeSlide(dotIndex)}
               />
             ))}
           </div>

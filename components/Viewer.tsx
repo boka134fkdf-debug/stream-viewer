@@ -14,6 +14,7 @@ import { FilmIcon } from "./Brand";
 import ThemeSwitcher from "./ThemeSwitcher";
 import StreamList, { type ListState } from "./StreamList";
 import FeaturedHero from "./FeaturedHero";
+import NewVideos from "./NewVideos";
 import BottomNav from "./BottomNav";
 
 interface Props {
@@ -198,17 +199,22 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             </button>
           </div>
         )}
-        <ThemeSwitcher
-          settings={settings}
-          onChange={(patch) => {
-            const next = { ...settings, ...patch };
-            setSettings(next);
-            saveSettings(next);
-          }}
-        />
+        {screen === "player" && (
+          <ThemeSwitcher
+            settings={settings}
+            onChange={(patch) => {
+              const next = { ...settings, ...patch };
+              setSettings(next);
+              saveSettings(next);
+            }}
+          />
+        )}
       </header>
       {screen === "library" && (
-        <FeaturedHero items={items} token={token} onPlay={openPlayer} onBrowse={browseStreams} />
+        <>
+          <NewVideos items={items} token={token} onPlay={openPlayer} />
+          <FeaturedHero items={items} token={token} onPlay={openPlayer} onBrowse={browseStreams} />
+        </>
       )}
       <div className={`layout layout--${screen}`}>
         {screen === "player" ? (
