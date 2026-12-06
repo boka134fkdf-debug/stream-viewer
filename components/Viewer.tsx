@@ -95,7 +95,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const [listError, setListError] = useState("");
   const [active, setActive] = useState<StreamItem | null>(null);
   const [requestedId, setRequestedId] = useState<string | null>(null);
+  const [openingVideo, setOpeningVideo] = useState<StreamItem | null>(null);
   const autoSelectRef = useRef(false);
+  const openingVideoRef = useRef(false);
+  const openingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const openingPanelRef = useRef<HTMLElement>(null);
 
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [watched, setWatched] = useState<Watched>({});
@@ -104,9 +108,29 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const [monitoringSync, setMonitoringSync] = useState(false);
   const smartSyncRequestRef = useRef(0);
   const startupCheckRef = useRef(false);
+  const syncProgressRef = useRef<HTMLElement>(null);
+  const syncBlocking = syncProgress?.status === "queued" || syncProgress?.status === "running";
+  const openingBlocking = !!openingVideo && screen === "library" && !syncBlocking;
+  const pageBlocking = syncBlocking || openingBlocking;
   useEffect(() => {
     setSettings(loadSettings());
     setWatched(loadWatched());
+  }, []);
+  useEffect(() => {
+    if (!pageBlocking) return;
+    const previousOverflow = document.body.style.overflow;
+    const previousDocumentOverflow = document.documentElement.style.overflow;
+    document.body.style.overflow = "hidden";
+    document.documentElement.style.overflow = "hidden";
+    if (syncBlocking) syncProgressRef.current?.focus();
+    else openingPanelRef.current?.focus();
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      document.documentElement.style.overflow = previousDocumentOverflow;
+    };
+  }, [pageBlocking, syncBlocking]);
+  useEffect(() => () => {
+    if (openingTimeoutRef.current) clearTimeout(openingTimeoutRef.current);
   }, []);
   const [durations, setDurations] = useState<Durations>({});
   useEffect(() => setDurations(loadDurations()), []);
@@ -347,6 +371,9 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   useEffect(() => {
     if (screen === "player") {
       setRequestedId(new URLSearchParams(window.location.search).get("id"));
+      openingVideoRef.current = false;
+      setOpeningVideo(null);
+      if (openingTimeoutRef.current) clearTimeout(openingTimeoutRef.current);
     }
   }, [screen]);
 
@@ -403,10 +430,34 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [screen, listState, requestedId, items, select]);
 
   const openPlayer = useCallback(async (item: StreamItem) => {
-    if (!(await prepareSelectedStream(item))) return;
-    rememberPreparedStream(String(item.id));
-    router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`);
-  }, [prepareSelectedStream, router]);
+    if (openingVideoRef.current) return;
+    openingVideoRef.current = true;
+    setOpeningVideo(item);
+    let navigationRequested = false;
+    try {
+      if (!(await prepareSelectedStream(item))) return;
+      rememberPreparedStream(String(item.id));
+      router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`);
+      navigationRequested = true;
+      openingTimeoutRef.current = setTimeout(() => {
+        if (screen !== "library" || !openingVideoRef.current) return;
+        openingVideoRef.current = false;
+        setOpeningVideo(null);
+        setSmartSync({ item, status: "error", message: "The player did not open. Please try selecting the video again." });
+      }, 30_000);
+    } catch (err) {
+      setSmartSync({
+        item,
+        status: "error",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      if (!navigationRequested) {
+        openingVideoRef.current = false;
+        setOpeningVideo(null);
+      }
+    }
+  }, [prepareSelectedStream, router, screen]);
   const selectFromPlaylist = useCallback(
     async (item: StreamItem) => {
       if (!(await prepareSelectedStream(item))) return;
@@ -438,71 +489,142 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
 
   return (
     <main
-      className={`app page-enter${screen === "library" ? " app--library" : " app--player"}${syncProgress && syncProgress.status !== "idle" ? " app--syncing" : ""}`}
+      className={`app page-enter${screen === "library" ? " app--library" : " app--player"}`}
       id="home"
     >
-      <header className="topbar">
-        <div className="brand">
-          <span className="brand__logo brand__logo--mark">
-            <FilmIcon />
-          </span>
-          <div>
-            <p className="eyebrow">{screen === "player" ? "Now playing" : "Private collection"}</p>
-            <h1 className="brand__title">{screen === "player" ? "Stream Viewer" : "STREAM VIEWER"}</h1>
+      <div className="app__content" inert={pageBlocking ? true : undefined}>
+        <header className="topbar">
+          <div className="brand">
+            <span className="brand__logo brand__logo--mark">
+              <FilmIcon />
+            </span>
+            <div>
+              <p className="eyebrow">{screen === "player" ? "Now playing" : "Private collection"}</p>
+              <h1 className="brand__title">{screen === "player" ? "Stream Viewer" : "STREAM VIEWER"}</h1>
+            </div>
           </div>
+          {screen === "library" && (
+            <button type="button" className="search-button" aria-label="Search streams" onClick={focusSearch}>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></svg>
+            </button>
+          )}
+          {screen === "player" && (
+            <div className="topbar__actions">
+              <button type="button" className="btn" onClick={() => router.push("/")}>
+                Back to streams
+              </button>
+              <button type="button" className="link-btn" onClick={onLock}>
+                Lock
+              </button>
+            </div>
+          )}
+          <ThemeSwitcher
+            settings={settings}
+            token={token}
+            onSyncStart={onSyncStarted}
+            onChange={(patch) => {
+              const next = { ...settings, ...patch };
+              setSettings(next);
+              saveSettings(next);
+            }}
+          />
+        </header>
+        {screen === "library" && (
+          <>
+            <FeaturedHero items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} onBrowse={browseStreams} />
+            <NewVideos items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} />
+          </>
+        )}
+        {smartSync && (
+          <div className="auto-sync" role={smartSync.status === "error" ? "alert" : "status"}>
+            {smartSync.status !== "error" && <span className="spinner" aria-hidden="true" />}
+            <div className="auto-sync__text">
+              <strong>{smartSync.status === "error" ? "Could not prepare video" : `Preparing ${smartSync.item.title || "video"}`}</strong>
+              <span>{smartSync.message}</span>
+            </div>
+            <div className="auto-sync__actions">
+              {smartSync.status === "error" ? (
+                <button type="button" onClick={() => (screen === "library" ? void openPlayer(smartSync.item) : void select(smartSync.item))}>Retry</button>
+              ) : (
+                <button type="button" onClick={stopSmartSync}>Stop</button>
+              )}
+            </div>
+          </div>
+        )}
+        <div className={`layout layout--${screen}`}>
+          {screen === "player" ? (
+            <>
+              <div className="player-col">
+                <Player
+                  videoRef={videoRef}
+                  state={state}
+                  title={title}
+                  frames={frames}
+                  duration={active ? formatDuration(durationOf(active)) : ""}
+                  badge={active?.label || active?.resolution || "IDLE"}
+                  onRetry={() => active && void select(active)}
+                  onResume={actions.resume}
+                  onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? playNext : undefined}
+                  getDebug={actions.getDebug}
+                  getExternalUrl={actions.getExternalUrl}
+                />
+              </div>
+              <PlayerPlaylist
+                items={items}
+                currentId={active ? String(active.id) : null}
+                token={token}
+                durations={durations}
+                onSelect={selectFromPlaylist}
+              />
+            </>
+          ) : (
+            <StreamList
+              items={items}
+              listState={listState}
+              listError={listError}
+              token={token}
+              watched={watched}
+              durations={durations}
+              activeId={active ? String(active.id) : null}
+              onSelect={openPlayer}
+              onReload={loadStreams}
+            />
+          )}
         </div>
         {screen === "library" && (
-          <button type="button" className="search-button" aria-label="Search streams" onClick={focusSearch}>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></svg>
-          </button>
+          <BottomNav
+            onHome={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            onStreams={browseStreams}
+            onAccount={onLock}
+          />
         )}
-        {screen === "player" && (
-          <div className="topbar__actions">
-            <button type="button" className="btn" onClick={() => router.push("/")}>
-              Back to streams
-            </button>
-            <button type="button" className="link-btn" onClick={onLock}>
-              Lock
-            </button>
-          </div>
-        )}
-        <ThemeSwitcher
-          settings={settings}
-          token={token}
-          onSyncStart={onSyncStarted}
-          onChange={(patch) => {
-            const next = { ...settings, ...patch };
-            setSettings(next);
-            saveSettings(next);
-          }}
-        />
-      </header>
-      {screen === "library" && (
-        <>
-          <FeaturedHero items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} onBrowse={browseStreams} />
-          <NewVideos items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} />
-        </>
-      )}
-      {smartSync && (
-        <div className="auto-sync" role={smartSync.status === "error" ? "alert" : "status"}>
-          {smartSync.status !== "error" && <span className="spinner" aria-hidden="true" />}
-          <div className="auto-sync__text">
-            <strong>{smartSync.status === "error" ? "Could not prepare video" : `Preparing ${smartSync.item.title || "video"}`}</strong>
-            <span>{smartSync.message}</span>
-          </div>
-          <div className="auto-sync__actions">
-            {smartSync.status === "error" ? (
-              <button type="button" onClick={() => (screen === "library" ? void openPlayer(smartSync.item) : void select(smartSync.item))}>Retry</button>
-            ) : (
-              <button type="button" onClick={stopSmartSync}>Stop</button>
-            )}
-          </div>
-        </div>
+      </div>
+      {pageBlocking && <div className="sync-backdrop" aria-hidden="true" />}
+      {openingBlocking && openingVideo && (
+        <aside
+          className="video-opening"
+          ref={openingPanelRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="video-opening-title"
+          aria-describedby="video-opening-message"
+        >
+          <span className="spinner" aria-hidden="true" />
+          <span className="eyebrow">Preparing your stream</span>
+          <strong id="video-opening-title">{openingVideo.title || "Opening video"}</strong>
+          <span id="video-opening-message">Checking availability and opening the player…</span>
+        </aside>
       )}
       {syncProgress && syncProgress.status !== "idle" && (
         <aside
           className={`sync-progress sync-progress--${syncProgress.status}`}
-          role={syncProgress.status === "failed" ? "alert" : "status"}
+          ref={syncProgressRef}
+          tabIndex={-1}
+          role={syncBlocking ? "dialog" : syncProgress.status === "failed" ? "alert" : "status"}
+          aria-modal={syncBlocking}
+          aria-labelledby="sync-progress-heading"
+          aria-describedby="sync-progress-message"
           aria-live="polite"
         >
           <div className="sync-progress__head">
@@ -512,12 +634,14 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   syncProgress.status === "running" ? "Library sync" :
                     syncProgress.status === "completed" ? "Sync complete" : "Sync needs attention"}
               </span>
-              <strong>{syncProgress.scope === "all" ? "Refreshing your library" : "Refreshing a video"}</strong>
+              <strong id="sync-progress-heading">{syncProgress.scope === "all" ? "Refreshing your library" : "Refreshing a video"}</strong>
             </div>
             <span className="sync-progress__value">{syncProgress.progress}%</span>
-            <button type="button" className="sync-progress__dismiss" aria-label="Dismiss sync status" onClick={() => setSyncProgress(null)}>
-              ×
-            </button>
+            {!syncBlocking && (
+              <button type="button" className="sync-progress__dismiss" aria-label="Dismiss sync status" onClick={() => setSyncProgress(null)}>
+                ×
+              </button>
+            )}
           </div>
           <div
             className="sync-progress__track"
@@ -530,7 +654,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             <span style={{ width: `${syncProgress.progress}%` }} />
           </div>
           <div className="sync-progress__foot">
-            <span>{syncProgress.message}</span>
+            <span id="sync-progress-message">{syncProgress.message}</span>
             {syncProgress.total > 0 && (
               <span className="sync-progress__count">
                 {syncProgress.completed}/{syncProgress.total} videos{syncProgress.failed ? ` · ${syncProgress.failed} failed` : ""}
@@ -538,53 +662,6 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             )}
           </div>
         </aside>
-      )}
-      <div className={`layout layout--${screen}`}>
-        {screen === "player" ? (
-          <>
-            <div className="player-col">
-              <Player
-                videoRef={videoRef}
-                state={state}
-                title={title}
-                frames={frames}
-                duration={active ? formatDuration(durationOf(active)) : ""}
-                badge={active?.label || active?.resolution || "IDLE"}
-                onRetry={() => active && void select(active)}
-                onResume={actions.resume}
-                onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? playNext : undefined}
-                getDebug={actions.getDebug}
-                getExternalUrl={actions.getExternalUrl}
-              />
-            </div>
-            <PlayerPlaylist
-              items={items}
-              currentId={active ? String(active.id) : null}
-              token={token}
-              durations={durations}
-              onSelect={selectFromPlaylist}
-            />
-          </>
-        ) : (
-          <StreamList
-            items={items}
-            listState={listState}
-            listError={listError}
-            token={token}
-            watched={watched}
-            durations={durations}
-            activeId={active ? String(active.id) : null}
-            onSelect={openPlayer}
-            onReload={loadStreams}
-          />
-        )}
-      </div>
-      {screen === "library" && (
-        <BottomNav
-          onHome={() => window.scrollTo({ top: 0, behavior: "smooth" })}
-          onStreams={browseStreams}
-          onAccount={onLock}
-        />
       )}
     </main>
   );
