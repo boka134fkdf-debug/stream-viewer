@@ -31,7 +31,7 @@ export default function SyncButton({ token }: { token: string }) {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error ? String(data.error) : `Could not start sync (HTTP ${res.status})`);
       setStatus("done");
-      setMessage("Sync started. Reload the list in a few minutes.");
+      setMessage(data?.deduplicated ? "A sync is already queued or running; no duplicate was started." : "Sync started. Reload the list in a few minutes.");
       timer.current = setTimeout(() => setStatus("idle"), COOLDOWN_MS);
     } catch (err) {
       setStatus("error");

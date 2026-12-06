@@ -16,6 +16,7 @@ import StreamList, { type ListState } from "./StreamList";
 import FeaturedHero from "./FeaturedHero";
 import NewVideos from "./NewVideos";
 import BottomNav from "./BottomNav";
+import PlayerPlaylist from "./PlayerPlaylist";
 
 interface Props {
   token: string;
@@ -25,6 +26,32 @@ interface Props {
 }
 
 export type Screen = "library" | "player";
+
+type SmartSyncState = {
+  item: StreamItem;
+  status: "checking" | "syncing" | "error";
+  message: string;
+};
+
+const PREPARED_STREAM_KEY = "stream-viewer-prepared-stream";
+
+function rememberPreparedStream(id: string) {
+  try {
+    sessionStorage.setItem(PREPARED_STREAM_KEY, JSON.stringify({ id, at: Date.now() }));
+  } catch {}
+}
+
+function takePreparedStream(id: string): boolean {
+  try {
+    const raw = sessionStorage.getItem(PREPARED_STREAM_KEY);
+    sessionStorage.removeItem(PREPARED_STREAM_KEY);
+    if (!raw) return false;
+    const value = JSON.parse(raw) as { id?: unknown; at?: unknown };
+    return value.id === id && typeof value.at === "number" && Date.now() - value.at < 120_000;
+  } catch {
+    return false;
+  }
+}
 
 export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const router = useRouter();
@@ -40,6 +67,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
 
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [watched, setWatched] = useState<Watched>({});
+  const [smartSync, setSmartSync] = useState<SmartSyncState | null>(null);
+  const smartSyncRequestRef = useRef(0);
   useEffect(() => {
     setSettings(loadSettings());
     setWatched(loadWatched());
@@ -76,6 +105,56 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     authFailRef.current = onAuthFail;
   }, [onAuthFail]);
 
+  const prepareSelectedStream = useCallback(async (item: StreamItem): Promise<boolean> => {
+    const requestId = ++smartSyncRequestRef.current;
+    setSmartSync({ item, status: "checking", message: "Checking the stream and its first segment…" });
+    try {
+      for (let attempt = 0; attempt < 120; attempt++) {
+        if (requestId !== smartSyncRequestRef.current) return false;
+        const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/prepare`, {
+          method: "POST",
+        });
+        const data = await res.json().catch(() => ({}));
+        if (requestId !== smartSyncRequestRef.current) return false;
+        if (res.ok && data?.ready === true) {
+          setSmartSync(null);
+          return true;
+        }
+        if (res.status === 202 && data?.syncing === true) {
+          setSmartSync({
+            item,
+            status: "syncing",
+            message: data.deduplicated
+              ? "A sync is already queued or running. Waiting for fresh segments…"
+              : "Expired segments found. Syncing this video before playback…",
+          });
+          await new Promise<void>((resolve) => setTimeout(resolve, 30_000));
+          continue;
+        }
+        throw new Error(data?.error ? String(data.error) : `Could not check stream (HTTP ${res.status}).`);
+      }
+      throw new Error("Sync is taking longer than expected. You can retry from the home screen.");
+    } catch (err) {
+      if (requestId !== smartSyncRequestRef.current) return false;
+      if (err instanceof AuthError) {
+        setSmartSync(null);
+        authFailRef.current();
+      } else {
+        setSmartSync({
+          item,
+          status: "error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      }
+      return false;
+    }
+  }, [token]);
+
+  const stopSmartSync = useCallback(() => {
+    smartSyncRequestRef.current++;
+    setSmartSync(null);
+  }, []);
+
   const loadStreams = useCallback(async () => {
     setListState("loading");
     try {
@@ -102,12 +181,19 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [screen]);
 
   const select = useCallback(
-    async (item: StreamItem) => {
+    async (item: StreamItem, alreadyPrepared = false) => {
       const ticket = ++ticketRef.current; // a newer click wins over a slower earlier one
       setActive(item);
       setPreviewSrc(null);
       actions.begin("Finding stream…");
       try {
+        const prepared = alreadyPrepared || takePreparedStream(String(item.id));
+        const isReady = prepared || await prepareSelectedStream(item);
+        if (ticket !== ticketRef.current) return;
+        if (!isReady) {
+          actions.fail("The stream could not be prepared. Check the sync status and try again.");
+          return;
+        }
         const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/resolve`, {
           method: "POST",
         });
@@ -135,7 +221,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         if (ticket === ticketRef.current) actions.fail(err instanceof Error ? err.message : String(err));
       }
     },
-    [token, actions]
+    [token, actions, prepareSelectedStream]
   );
 
   useEffect(() => {
@@ -146,9 +232,18 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     void select(item);
   }, [screen, listState, requestedId, items, select]);
 
-  const openPlayer = useCallback(
-    (item: StreamItem) => router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`),
-    [router]
+  const openPlayer = useCallback(async (item: StreamItem) => {
+    if (!(await prepareSelectedStream(item))) return;
+    rememberPreparedStream(String(item.id));
+    router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`);
+  }, [prepareSelectedStream, router]);
+  const selectFromPlaylist = useCallback(
+    async (item: StreamItem) => {
+      if (!(await prepareSelectedStream(item))) return;
+      router.replace(`/watch/?id=${encodeURIComponent(String(item.id))}`);
+      void select(item, true);
+    },
+    [prepareSelectedStream, router, select]
   );
 
   // The API's value wins; otherwise whatever the player learned.
@@ -160,9 +255,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const playNext = useCallback(() => {
     if (activeIndex < 0 || activeIndex >= items.length - 1) return;
     const next = items[activeIndex + 1];
-    router.replace(`/watch/?id=${encodeURIComponent(String(next.id))}`);
-    void select(next);
-  }, [activeIndex, items, router, select]);
+    void selectFromPlaylist(next);
+  }, [activeIndex, items, selectFromPlaylist]);
 
   const browseStreams = useCallback(() => {
     document.getElementById("streams")?.scrollIntoView({ behavior: "smooth" });
@@ -199,40 +293,64 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             </button>
           </div>
         )}
-        {screen === "player" && (
-          <ThemeSwitcher
-            settings={settings}
-            onChange={(patch) => {
-              const next = { ...settings, ...patch };
-              setSettings(next);
-              saveSettings(next);
-            }}
-          />
-        )}
+        <ThemeSwitcher
+          settings={settings}
+          token={token}
+          onChange={(patch) => {
+            const next = { ...settings, ...patch };
+            setSettings(next);
+            saveSettings(next);
+          }}
+        />
       </header>
       {screen === "library" && (
         <>
-          <NewVideos items={items} token={token} onPlay={openPlayer} />
           <FeaturedHero items={items} token={token} onPlay={openPlayer} onBrowse={browseStreams} />
+          <NewVideos items={items} token={token} onPlay={openPlayer} />
         </>
+      )}
+      {smartSync && (
+        <div className="auto-sync" role={smartSync.status === "error" ? "alert" : "status"}>
+          {smartSync.status !== "error" && <span className="spinner" aria-hidden="true" />}
+          <div className="auto-sync__text">
+            <strong>{smartSync.status === "error" ? "Could not prepare video" : `Preparing ${smartSync.item.title || "video"}`}</strong>
+            <span>{smartSync.message}</span>
+          </div>
+          <div className="auto-sync__actions">
+            {smartSync.status === "error" ? (
+              <button type="button" onClick={() => (screen === "library" ? void openPlayer(smartSync.item) : void select(smartSync.item))}>Retry</button>
+            ) : (
+              <button type="button" onClick={stopSmartSync}>Stop</button>
+            )}
+          </div>
+        </div>
       )}
       <div className={`layout layout--${screen}`}>
         {screen === "player" ? (
-          <div className="player-col">
-            <Player
-              videoRef={videoRef}
-              state={state}
-              title={title}
-              frames={frames}
-              duration={active ? formatDuration(durationOf(active)) : ""}
-              badge={active?.label || active?.resolution || "IDLE"}
-              onRetry={() => active && void select(active)}
-              onResume={actions.resume}
-              onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? playNext : undefined}
-              getDebug={actions.getDebug}
-              getExternalUrl={actions.getExternalUrl}
+          <>
+            <div className="player-col">
+              <Player
+                videoRef={videoRef}
+                state={state}
+                title={title}
+                frames={frames}
+                duration={active ? formatDuration(durationOf(active)) : ""}
+                badge={active?.label || active?.resolution || "IDLE"}
+                onRetry={() => active && void select(active)}
+                onResume={actions.resume}
+                onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? playNext : undefined}
+                getDebug={actions.getDebug}
+                getExternalUrl={actions.getExternalUrl}
+              />
+            </div>
+            <PlayerPlaylist
+              items={items}
+              currentId={active ? String(active.id) : null}
+              token={token}
+              durations={durations}
+              onSelect={selectFromPlaylist}
             />
-          </div>
+          </>
         ) : (
           <StreamList
             items={items}

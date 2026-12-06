@@ -15,6 +15,7 @@ export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) 
   const [index, setIndex] = useState(0);
   const [imageFailed, setImageFailed] = useState(false);
   const [paused, setPaused] = useState(false);
+  const [direction, setDirection] = useState<"next" | "previous">("next");
 
   useEffect(() => {
     setIndex((current) => Math.min(current, Math.max(0, featured.length - 1)));
@@ -26,14 +27,16 @@ export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) 
   useEffect(() => {
     if (paused || featured.length < 2) return;
     const timer = setInterval(() => {
+      setDirection("next");
       setIndex((current) => (current + 1) % featured.length);
     }, 6000);
     return () => clearInterval(timer);
   }, [featured.length, paused]);
 
   const image = item?.thumb && !imageFailed ? withToken(item.thumb, token) : null;
-  const changeSlide = (nextIndex: number) => {
+  const changeSlide = (nextIndex: number, nextDirection?: "next" | "previous") => {
     setImageFailed(false);
+    setDirection(nextDirection ?? (nextIndex >= index ? "next" : "previous"));
     setIndex((nextIndex + featured.length) % featured.length);
   };
   const pauseOnMouse = (event: PointerEvent<HTMLElement>) => {
@@ -52,21 +55,21 @@ export default function FeaturedHero({ items, token, onPlay, onBrowse }: Props) 
     >
       {image ? (
         // eslint-disable-next-line @next/next/no-img-element
-        <img key={item?.id} className="hero__image" src={image} alt="" fetchPriority="high" onError={() => setImageFailed(true)} />
+        <img key={item?.id} className={`hero__image hero__image--${direction}`} src={image} alt="" fetchPriority="high" onError={() => setImageFailed(true)} />
       ) : (
         <div className="hero__art" aria-hidden="true" />
       )}
       {featured.length > 1 && (
         <>
-          <button type="button" className="hero__arrow hero__arrow--prev" aria-label="Previous featured stream" onClick={() => changeSlide(index - 1)}>
+          <button type="button" className="hero__arrow hero__arrow--prev" aria-label="Previous featured stream" onClick={() => changeSlide(index - 1, "previous")}>
             ‹
           </button>
-          <button type="button" className="hero__arrow hero__arrow--next" aria-label="Next featured stream" onClick={() => changeSlide(index + 1)}>
+          <button type="button" className="hero__arrow hero__arrow--next" aria-label="Next featured stream" onClick={() => changeSlide(index + 1, "next")}>
             ›
           </button>
         </>
       )}
-      <div className="hero__content">
+      <div key={item?.id ?? "empty"} className={`hero__content hero__content--${direction}`}>
         <div className="hero__eyebrow">
           <span className="hero__kicker">{item ? "Featured in your library" : "Your private library"}</span>
           {item?.label && <span className="hero__badge">{item.label}</span>}

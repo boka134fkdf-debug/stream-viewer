@@ -234,7 +234,7 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
 
 /** Triggers the "Sync segments" GitHub Action (workflow_dispatch). The GitHub token never leaves the Worker. */
 async function handleSync(env: Env): Promise<Response> {
-  return await dispatchWorkflow(env);
+  return await dispatchCoordinated(env, undefined, "manual");
 }
 
 const DEFAULT_MAX_SYNC_RETRIES = 10;
@@ -275,6 +275,232 @@ async function dispatchWorkflow(env: Env, inputs?: Record<string, string>): Prom
   return json(env, { error: `GitHub API error ${res.status}` }, 502);
 }
 
+type DispatchMode = "manual" | "automatic" | "retry";
+
+async function dispatchCoordinated(
+  env: Env,
+  inputs: Record<string, string> | undefined,
+  mode: DispatchMode
+): Promise<Response> {
+  if (!env.SYNC_DISPATCHER) return json(env, { error: "Sync dispatch protection is not configured." }, 503);
+  const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+  return env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/dispatch", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ inputs, mode }),
+  });
+}
+
+async function hasActiveWorkflow(env: Env): Promise<boolean> {
+  const repo = (env.GITHUB_REPO || "").trim();
+  const workflow = (env.GITHUB_WORKFLOW || "sync-segments.yml").trim();
+  const ref = (env.GITHUB_REF || "main").trim();
+  const res = await fetch(
+    `https://api.github.com/repos/${repo}/actions/workflows/${encodeURIComponent(workflow)}/runs?branch=${encodeURIComponent(ref)}&per_page=20`,
+    {
+      headers: {
+        Authorization: `Bearer ${env.GITHUB_DISPATCH_TOKEN}`,
+        Accept: "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "stream-viewer-worker",
+      },
+      signal: AbortSignal.timeout(10_000),
+    }
+  );
+  if (!res.ok) throw new Error(`Could not check active sync workflows (GitHub HTTP ${res.status}).`);
+  const payload: any = await res.json();
+  if (!Array.isArray(payload?.workflow_runs)) throw new Error("GitHub returned an invalid sync workflow list.");
+  return payload.workflow_runs.some((run: any) => typeof run?.status === "string" && run.status !== "completed");
+}
+
+const GLOBAL_DISPATCH_GUARD_MS = 30_000;
+const AUTOMATIC_SYNC_GUARD_MS = 10 * 60_000;
+
+/** Global serialization prevents separate clients or Worker isolates dispatching duplicate workflows. */
+export class SyncDispatcher {
+  private readonly state: DurableObjectState;
+  private readonly env: Env;
+
+  constructor(state: DurableObjectState, env: Env) {
+    this.state = state;
+    this.env = env;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    if (request.method !== "POST" || new URL(request.url).pathname !== "/dispatch") {
+      return json(this.env, { error: "Not found" }, 404);
+    }
+
+    let payload: any;
+    try {
+      payload = await request.json();
+    } catch {
+      return json(this.env, { error: "Invalid dispatch request." }, 400);
+    }
+    const mode: DispatchMode = payload?.mode;
+    const inputs = payload?.inputs;
+    if (!["manual", "automatic", "retry"].includes(mode) ||
+      (inputs !== undefined && (!inputs || typeof inputs !== "object" || Array.isArray(inputs)))) {
+      return json(this.env, { error: "Invalid dispatch request." }, 400);
+    }
+
+    const repo = (this.env.GITHUB_REPO || "").trim();
+    if (!this.env.GITHUB_DISPATCH_TOKEN || !/^[\w.-]+\/[\w.-]+$/.test(repo)) {
+      return await dispatchWorkflow(this.env, inputs);
+    }
+
+    const inputValues: Record<string, string> | undefined = inputs
+      ? Object.fromEntries(Object.entries(inputs).filter((entry): entry is [string, string] => typeof entry[1] === "string"))
+      : undefined;
+    const streamId = mode === "automatic" ? inputValues?.stream_id : undefined;
+    const automaticKey = streamId ? `automatic:${streamId}` : "";
+    const now = Date.now();
+    const guard = await this.state.blockConcurrencyWhile(async () => {
+      const recentGlobalDispatch = await this.state.storage.get<number>("last_dispatch");
+      if (mode === "automatic" && automaticKey) {
+        const recentStreamDispatch = await this.state.storage.get<number>(automaticKey);
+        if (recentStreamDispatch && now - recentStreamDispatch < AUTOMATIC_SYNC_GUARD_MS) return "automatic-recent";
+      }
+      if (mode !== "retry" && recentGlobalDispatch && now - recentGlobalDispatch < GLOBAL_DISPATCH_GUARD_MS) {
+        return "recent";
+      }
+      await this.state.storage.put("last_dispatch", now);
+      return "acquired";
+    });
+
+    if (guard === "recent") {
+      return json(this.env, { ok: true, deduplicated: true, syncing: true, message: "A sync is already queued or running." }, 202);
+    }
+    if (guard === "automatic-recent") {
+      try {
+        if (await hasActiveWorkflow(this.env)) {
+          return json(this.env, { ok: true, deduplicated: true, syncing: true, message: "A sync is already queued or running." }, 202);
+        }
+      } catch (err) {
+        return json(this.env, { error: err instanceof Error ? err.message : String(err) }, 502);
+      }
+      return json(
+        this.env,
+        { error: "The recent automatic sync finished, but this stream is still expired. Use manual sync to retry." },
+        409
+      );
+    }
+
+    try {
+      if (mode !== "retry" && (await hasActiveWorkflow(this.env))) {
+        return json(this.env, { ok: true, deduplicated: true, syncing: true, message: "A sync is already queued or running." }, 202);
+      }
+      await this.state.blockConcurrencyWhile(async () => {
+        if (mode === "manual") {
+          const automaticKeys = await this.state.storage.list<number>({ prefix: "automatic:" });
+          if (automaticKeys.size > 0) await this.state.storage.delete([...automaticKeys.keys()]);
+        }
+        if (mode === "automatic" && automaticKey) await this.state.storage.put(automaticKey, Date.now());
+      });
+      const result = await dispatchWorkflow(this.env, inputValues);
+      if (!result.ok) await this.clearGuard(automaticKey);
+      return result;
+    } catch (err) {
+      await this.clearGuard(automaticKey);
+      return json(this.env, { error: err instanceof Error ? err.message : String(err) }, 502);
+    }
+  }
+
+  private async clearGuard(automaticKey: string): Promise<void> {
+    await this.state.blockConcurrencyWhile(async () => {
+      await this.state.storage.delete("last_dispatch");
+      if (automaticKey) await this.state.storage.delete(automaticKey);
+    });
+  }
+}
+
+const EXPIRED_STATUSES = new Set([401, 403, 404, 410]);
+
+function firstPlaylistEntry(text: string): string | null {
+  const uriLine = text.split(/\r?\n/).map((line) => line.trim()).find((line) => line && !line.startsWith("#"));
+  if (uriLine) return uriLine;
+  return /#EXT-X-PART:[^\r\n]*\bURI="([^"]+)"/i.exec(text)?.[1] ?? null;
+}
+
+async function fetchStreamResource(target: URL, env: Env, init: RequestInit): Promise<Response> {
+  let current = target;
+  for (let redirects = 0; redirects <= 5; redirects += 1) {
+    if (!hostAllowed(current, env)) throw new Error("Stream host is not allowed by the proxy configuration.");
+    const response = await fetch(current.toString(), { ...init, redirect: "manual" });
+    if (![301, 302, 303, 307, 308].includes(response.status)) return response;
+
+    const location = response.headers.get("Location");
+    if (!location) return response;
+    await response.body?.cancel();
+    if (redirects === 5) throw new Error("The stream resource exceeded the redirect limit.");
+    current = new URL(location, current);
+  }
+  throw new Error("The stream resource exceeded the redirect limit.");
+}
+
+/** Probe the playlist and one media segment so stale signed URLs are caught before leaving the library. */
+async function isStreamExpired(
+  env: Env,
+  playlistUrl: string,
+  referer: string,
+  depth = 0
+): Promise<boolean> {
+  if (depth > 3) throw new Error("The stream playlist contains too many nested variants.");
+  const target = new URL(playlistUrl);
+  if (!hostAllowed(target, env)) throw new Error("Stream host is not allowed by the proxy configuration.");
+  const response = await fetchStreamResource(target, env, {
+    headers: { "User-Agent": UA, Referer: referer },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (EXPIRED_STATUSES.has(response.status)) return true;
+  if (!response.ok) throw new Error(`Stream playlist check failed (upstream HTTP ${response.status}).`);
+
+  const text = await response.text();
+  if (!text.trimStart().startsWith("#EXTM3U")) throw new Error("The stream did not return a valid HLS playlist.");
+  const entry = firstPlaylistEntry(text);
+  if (!entry) return true;
+  const entryUrl = new URL(entry, response.url || target.toString());
+
+  if (text.includes("#EXT-X-STREAM-INF") || /\.m3u8$/i.test(entryUrl.pathname)) {
+    return await isStreamExpired(env, entryUrl.toString(), referer, depth + 1);
+  }
+  if (!hostAllowed(entryUrl, env)) throw new Error("Stream segment host is not allowed by the proxy configuration.");
+
+  const segment = await fetchStreamResource(entryUrl, env, {
+    headers: { "User-Agent": UA, Referer: referer, Range: "bytes=0-0" },
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (EXPIRED_STATUSES.has(segment.status)) return true;
+  if (!segment.ok && segment.status !== 206) {
+    throw new Error(`Stream segment check failed (upstream HTTP ${segment.status}).`);
+  }
+  if (segment.body) await segment.body.cancel();
+  return false;
+}
+
+async function startAutomaticSync(env: Env, streamId: string): Promise<Response> {
+  const result = await dispatchCoordinated(env, { stream_id: streamId }, "automatic");
+  const data: any = await result.json();
+  if (!result.ok) return json(env, data, result.status);
+  return json(env, { syncing: true, deduplicated: data?.deduplicated === true }, 202);
+}
+
+async function prepareStream(env: Env, streamId: string): Promise<Response> {
+  const items = await fetchStreamItems(env);
+  const item = items.find((entry) => String(entry?.id) === streamId);
+  if (!item) return json(env, { error: "Stream ID not found." }, 404);
+  if (typeof item.url !== "string" || !item.url) return json(env, { error: "Item missing encrypted url." }, 400);
+
+  const pageUrl = await decryptUrl(item.url, env);
+  if (!pageUrl) return json(env, { error: "Could not decrypt stream url." }, 400);
+  const segments = await fetchSegments(env, streamId, item);
+  if (!segments) return await startAutomaticSync(env, streamId);
+  const playlistUrl = await decryptUrl(segments.segmentUrl, env);
+  if (!playlistUrl) return json(env, { error: "Could not decrypt segmentUrl." }, 400);
+  if (await isStreamExpired(env, playlistUrl, pageUrl)) return await startAutomaticSync(env, streamId);
+  return json(env, { ready: true });
+}
+
 async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
   const secret = env.GITHUB_SYNC_CALLBACK_SECRET || "";
   const authorization = req.headers.get("Authorization") || "";
@@ -311,12 +537,12 @@ async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
     return json(env, { error: `Preflight retry limit (${maxRetries}) reached.` }, 409);
   }
 
-  const result = await dispatchWorkflow(env, {
+  const result = await dispatchCoordinated(env, {
     retry_attempt: String(retryAttempt + 1),
     stream_id: payload.stream_filter,
     dry_run: String(payload.dry_run),
     allow_av1: String(payload.allow_av1),
-  });
+  }, "retry");
   if (!result.ok) return result;
   return json(
     env,
@@ -355,6 +581,11 @@ export default {
       }
 
       const m = url.pathname.match(/^\/api\/streams\/([^/]+)\/resolve$/);
+      const prepare = url.pathname.match(/^\/api\/streams\/([^/]+)\/prepare$/);
+      if (req.method === "POST" && prepare) {
+        return await prepareStream(env, decodeURIComponent(prepare[1]));
+      }
+
       if (req.method === "POST" && m) {
         const streamId = decodeURIComponent(m[1]);
         const items = await fetchStreamItems(env);

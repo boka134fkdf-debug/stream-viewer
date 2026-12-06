@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../lib/settings";
+import SyncButton from "./SyncButton";
 
 export const THEME_KEY = "stream-viewer-theme";
 
@@ -25,9 +26,11 @@ function apply(id: string) {
 export default function ThemeSwitcher({
   settings,
   onChange,
+  token,
 }: {
   settings?: Settings;
   onChange?: (patch: Partial<Settings>) => void;
+  token?: string;
 } = {}) {
   const onAutoVlc = onChange;
   const [open, setOpen] = useState(false);
@@ -62,7 +65,7 @@ export default function ThemeSwitcher({
   return (
     <div className="mood" ref={root}>
       <button type="button" className="btn mood__btn" aria-expanded={open} aria-controls="mood-panel" onClick={() => setOpen((o) => !o)}>
-        <span className="mood__dot" aria-hidden="true" />
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" /><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .9v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.9l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.9-3H3.7a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 .9-3l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.9v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3 .9l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .9 3h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-.9 3Z" /></svg>
         {onAutoVlc ? "Settings" : "Mood"}
       </button>
       {open && (
@@ -81,6 +84,12 @@ export default function ThemeSwitcher({
           </div>
           {settings && onChange && (
             <div className="mood__section">
+              {token && (
+                <>
+                  <p className="eyebrow">Library</p>
+                  <SyncButton token={token} />
+                </>
+              )}
               <p className="eyebrow">Playback</p>
               <label className="switch">
                 <span>

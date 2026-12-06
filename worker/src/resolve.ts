@@ -19,6 +19,8 @@ export interface Env {
   GITHUB_REF?: string;
   /** Workflow file name (default "sync-segments.yml"). */
   GITHUB_WORKFLOW?: string;
+  /** Durable cross-request guard for manual and automatic GitHub workflow dispatches. */
+  SYNC_DISPATCHER?: DurableObjectNamespace;
 }
 
 export interface Variant {

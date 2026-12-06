@@ -27,15 +27,21 @@ Note the Worker URL (`https://stream-viewer-api.<you>.workers.dev`).
 3. Settings > Secrets and variables > Actions > Variables: add `NEXT_PUBLIC_API_BASE` = your Worker URL.
 4. Push to `main`. Open the Pages URL, enter your token once (stored in that browser's localStorage).
 
-## Sync button (GitHub Action)
-The "Sync streams" button calls `POST /api/sync` on the Worker, which triggers `.github/workflows/sync-segments.yml`
-(manual only, no cron). Setup:
+## Syncing streams (GitHub Action)
+The manual **Sync streams** action is in **Settings** in the viewer. It calls `POST /api/sync` on the Worker,
+which triggers `.github/workflows/sync-segments.yml` (no scheduled runs). Before opening a selected video,
+the viewer checks its HLS playlist and first media segment. Expired or missing segments trigger a targeted
+sync on GitHub Actions; the viewer shows progress on the home screen and retries playback when fresh segments
+are available. A Cloudflare Durable Object serializes dispatches, checks for queued/running workflows, and
+deduplicates automatic syncs for the same stream.
+
+Setup:
 1. GitHub > Settings > Developer settings > Fine-grained tokens: access to this repo only, permission **Actions: Read and write**.
 2. `npx wrangler secret put GITHUB_DISPATCH_TOKEN --config worker/wrangler.toml`
-3. In `worker/wrangler.toml` set `GITHUB_REPO = "YOUR_USER/YOUR_REPO"` (and `GITHUB_REF` if your branch is not `main`), then `npm run worker:deploy`.
+3. In `worker/wrangler.toml` set `GITHUB_REPO = "YOUR_USER/YOUR_REPO"` (and `GITHUB_REF` if your branch is not `main`). The sync-dispatch Durable Object binding and migration are configured there; deploy with `npm run worker:deploy`.
 4. Reuse the existing GitHub Actions variable `NEXT_PUBLIC_API_BASE` for the callback URL; no separate Worker URL variable is needed. Add the GitHub Actions secret `WORKER_SYNC_CALLBACK_SECRET`.
 5. Set the same secret on the Worker with `npx wrangler secret put GITHUB_SYNC_CALLBACK_SECRET --config worker/wrangler.toml`, then redeploy the Worker.
-6. Each run checks only the first stream before syncing. If it hits `No stream variants to select from`, it asks the Worker to dispatch a retry and exits without syncing any streams. The Worker allows up to ten retry runs by default; change `GITHUB_SYNC_MAX_RETRIES` in `worker/wrangler.toml` to adjust the cap. After a successful preflight, that run syncs all streams normally.
+6. Each run checks the first stream in its target set before syncing. If it hits `No stream variants to select from`, it asks the Worker to dispatch a retry and exits without syncing any streams. The Worker allows up to ten retry runs by default; change `GITHUB_SYNC_MAX_RETRIES` in `worker/wrangler.toml` to adjust the cap. After a successful preflight, the run syncs the selected stream or all streams, depending on how it was started.
 7. The workflow's other secrets/variables (`STREAM_URL_ENCRYPTION_KEY`, `PRIVATE_PY_REPO`, ...) are unchanged.
 
 ## Local dev

@@ -6,7 +6,6 @@ import { daysLeft, type Watched } from "../lib/watched";
 import { formatDuration, type Durations } from "../lib/durations";
 import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
 import { FilmIcon } from "./Brand";
-import SyncButton from "./SyncButton";
 
 export type ListState = "loading" | "ready" | "error";
 const PAGE_SIZE = 10;
@@ -155,7 +154,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
   const [label, setLabel] = useState("all");
   const [page, setPage] = useState(1);
   const deferredQuery = useDeferredValue(query);
-  const listBodyRef = useRef<HTMLDivElement>(null);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   const indexed = useMemo(() => items.map((item, i) => ({ item, n: i + 1 })), [items]);
   const labels = useMemo(() => Array.from(new Set(items.map((i) => i.label || "N/A"))), [items]);
@@ -170,43 +169,37 @@ export default function StreamList({ items, listState, listError, activeId, toke
   }, [indexed, deferredQuery, label]);
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
-  const pageItems = visible.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const pageItems = visible.slice(0, currentPage * PAGE_SIZE);
 
   useEffect(() => {
     if (page !== currentPage) setPage(currentPage);
   }, [page, currentPage]);
 
-  function renderPagination(position: "top" | "bottom") {
-    if (pageCount <= 1) return null;
-    const changePage = (nextPage: number) => {
-      setPage(nextPage);
-      listBodyRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    };
-    return (
-      <nav className={`pagination pagination--${position}`} aria-label="Stream pages">
-        <button type="button" className="btn pagination__button" onClick={() => changePage(currentPage - 1)} disabled={currentPage === 1}>
-          Previous
-        </button>
-        <span className="pagination__label" aria-live="polite">
-          Page {currentPage} of {pageCount}
-        </span>
-        <button type="button" className="btn pagination__button" onClick={() => changePage(currentPage + 1)} disabled={currentPage === pageCount}>
-          Next
-        </button>
-      </nav>
+  useEffect(() => {
+    const sentinel = sentinelRef.current;
+    if (!sentinel || currentPage >= pageCount) return;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setPage((current) => Math.min(current + 1, pageCount));
+        }
+      },
+      { rootMargin: "300px 0px" }
     );
-  }
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [currentPage, pageCount]);
 
   return (
     <section className="panel list" id="streams" aria-label="Streams">
       <div className="list__head">
         <h2 className="list__title">Streams</h2>
         <span className="muted">
-          {listState === "ready" ? `${visible.length}${visible.length !== items.length ? ` / ${items.length}` : ""}` : ""}
+          {listState === "ready"
+            ? `${Math.min(currentPage * PAGE_SIZE, visible.length)} / ${visible.length}${visible.length !== items.length ? ` (${items.length} total)` : ""}`
+            : ""}
         </span>
       </div>
-
-      <SyncButton token={token} />
 
       <div className="list__tools">
         <input
@@ -241,7 +234,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
         )}
       </div>
 
-      <div className="list__body" ref={listBodyRef}>
+      <div className="list__body">
         {listState === "loading" && (
           <ul className="stream-cards" aria-busy="true" aria-label="Loading streams">
             {Array.from({ length: PAGE_SIZE }, (_, i) => (
@@ -267,8 +260,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
         )}
 
         {listState === "ready" && visible.length > 0 && (
-          <>
-            {renderPagination("top")}
+          <div className="list__results">
             <ul className="stream-cards">
               {pageItems.map(({ item, n }) => (
                 <StreamCard
@@ -283,8 +275,10 @@ export default function StreamList({ items, listState, listError, activeId, toke
                 />
               ))}
             </ul>
-            {renderPagination("bottom")}
-          </>
+            {currentPage < pageCount && (
+              <div ref={sentinelRef} className="list__sentinel" role="status" aria-label="More streams load as you scroll" />
+            )}
+          </div>
         )}
       </div>
     </section>

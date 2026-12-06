@@ -14,6 +14,14 @@ GITHUB_REPO = "boka134fkdf-debug/stream-viewer"
 GITHUB_REF = "main"
 GITHUB_SYNC_MAX_RETRIES = "10"
 
+[[durable_objects.bindings]]
+name = "SYNC_DISPATCHER"
+class_name = "SyncDispatcher"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["SyncDispatcher"]
+
 # Secrets (never put these in this file):
 #   npx wrangler secret put ACCESS_TOKEN --config worker/wrangler.toml
 #   npx wrangler secret put STREAM_URL_ENCRYPTION_KEY --config worker/wrangler.toml   (same Fernet key as security.py)
