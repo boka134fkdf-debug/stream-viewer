@@ -110,7 +110,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const startupCheckRef = useRef(false);
   const syncProgressRef = useRef<HTMLElement>(null);
   const syncBlocking = syncProgress?.status === "queued" || syncProgress?.status === "running";
-  const openingBlocking = !!openingVideo && screen === "library" && !syncBlocking;
+  const openingBlocking = !!openingVideo && !syncBlocking;
   const pageBlocking = syncBlocking || openingBlocking;
   useEffect(() => {
     setSettings(loadSettings());
@@ -460,9 +460,17 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [prepareSelectedStream, router, screen]);
   const selectFromPlaylist = useCallback(
     async (item: StreamItem) => {
-      if (!(await prepareSelectedStream(item))) return;
-      router.replace(`/watch/?id=${encodeURIComponent(String(item.id))}`);
-      void select(item, true);
+      if (openingVideoRef.current) return;
+      openingVideoRef.current = true;
+      setOpeningVideo(item);
+      try {
+        if (!(await prepareSelectedStream(item))) return;
+        router.replace(`/watch/?id=${encodeURIComponent(String(item.id))}`);
+        await select(item, true);
+      } finally {
+        openingVideoRef.current = false;
+        setOpeningVideo(null);
+      }
     },
     [prepareSelectedStream, router, select]
   );
