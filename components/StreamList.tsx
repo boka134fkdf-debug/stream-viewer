@@ -9,7 +9,7 @@ import { progressFraction, type ProgressMap } from "../lib/progress";
 import { useCardPreviewGesture } from "../hooks/useCardPreviewGesture";
 import { FilmIcon } from "./Brand";
 import CardLivePreview from "./CardLivePreview";
-import { BookmarkIcon, CheckIcon, CloseIcon, EyeIcon, PlayIcon, RefreshIcon, SearchIcon } from "./Icons";
+import { BookmarkIcon, CheckIcon, CloseIcon, EyeIcon, PlayIcon, RefreshIcon, SearchIcon, TrashIcon } from "./Icons";
 
 export type ListState = "loading" | "ready" | "error";
 type SortOrder = "default" | "newest" | "title";
@@ -33,6 +33,7 @@ const StreamCard = memo(function StreamCard({
   isSaved,
   onSelect,
   onToggleFavorite,
+  onDelete,
 }: {
   item: StreamItem;
   n: number;
@@ -44,6 +45,7 @@ const StreamCard = memo(function StreamCard({
   isSaved: boolean;
   onSelect: (item: StreamItem) => void;
   onToggleFavorite?: (id: string) => void;
+  onDelete?: (item: StreamItem) => void;
 }) {
   const id = String(item.id);
   const cardRef = useRef<HTMLLIElement>(null);
@@ -152,6 +154,18 @@ const StreamCard = memo(function StreamCard({
       </button>
 
       <div className="card-actions" data-card-action="group">
+        {onDelete && (
+          <button
+            type="button"
+            data-card-action="delete"
+            className="card-icon-btn card-icon-btn--danger"
+            aria-label={`Delete ${title}`}
+            title={`Delete ${title}`}
+            onClick={() => onDelete(item)}
+          >
+            <TrashIcon size={13} />
+          </button>
+        )}
         {onToggleFavorite && (
           <button
             type="button"
@@ -198,6 +212,7 @@ interface Props {
   favorites?: Favorites;
   onSelect: (item: StreamItem) => void;
   onToggleFavorite?: (id: string) => void;
+  onDelete?: (item: StreamItem) => void;
   onReload: () => void;
 }
 
@@ -213,6 +228,7 @@ export default function StreamList({
   favorites = {},
   onSelect,
   onToggleFavorite,
+  onDelete,
   onReload,
 }: Props) {
   const [query, setQuery] = useState("");
@@ -482,6 +498,7 @@ export default function StreamList({
                     isSaved={Boolean(favorites[id])}
                     onSelect={onSelect}
                     onToggleFavorite={onToggleFavorite}
+                    onDelete={onDelete}
                   />
                 );
               })}

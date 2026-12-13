@@ -5,7 +5,7 @@ import type { PlayerState } from "../hooks/usePlayer";
 import { vlcLink } from "../lib/api";
 import type { FrameSet } from "../lib/hlsFrames";
 import Controls from "./Controls";
-import { AlertIcon, BookmarkIcon, CheckIcon, CopyIcon, ExternalLinkIcon, KeyboardIcon, NextTrackIcon, PlayIcon, RefreshIcon } from "./Icons";
+import { AlertIcon, BookmarkIcon, CheckIcon, CopyIcon, ExternalLinkIcon, KeyboardIcon, NextTrackIcon, PlayIcon, RefreshIcon, TrashIcon } from "./Icons";
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -17,6 +17,7 @@ interface Props {
   nextTitle?: string;
   isSaved?: boolean;
   onToggleFavorite?: () => void;
+  onDelete?: () => void;
   frames?: FrameSet | null;
   theater?: boolean;
   onToggleTheater?: () => void;
@@ -38,6 +39,7 @@ export default function Player({
   nextTitle,
   isSaved = false,
   onToggleFavorite,
+  onDelete,
   frames,
   theater = false,
   onToggleTheater,
@@ -292,6 +294,12 @@ export default function Player({
           <button type="button" className="btn btn--sm btn--ghost" onClick={toggleDebug} aria-expanded={Boolean(debug)}>
             <span>{debug ? "Hide debug" : copied ? "Copied" : "Diagnostics"}</span>
           </button>
+          {onDelete && (
+            <button type="button" className="btn btn--sm btn--danger-ghost" onClick={onDelete} title="Delete this stream">
+              <TrashIcon size={14} />
+              <span>Delete</span>
+            </button>
+          )}
         </div>
       </div>
 

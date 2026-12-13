@@ -6,7 +6,7 @@ import { API_BASE, apiFetch, AuthError, proxyPath, vlcLink, withToken, type Stre
 import { formatDuration, loadDurations, saveDuration, type Durations } from "../lib/durations";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { loadWatched, markWatched, type Watched } from "../lib/watched";
-import { loadFavorites, toggleFavorite, type Favorites } from "../lib/favorites";
+import { loadFavorites, removeFavorite, toggleFavorite, type Favorites } from "../lib/favorites";
 import { clearProgress, loadProgress, saveProgress, type ProgressMap } from "../lib/progress";
 import { isUhd } from "../lib/device";
 import { loadHls } from "../lib/hls";
@@ -14,7 +14,7 @@ import { useScenePreview, type PreviewSource } from "../hooks/useScenePreview";
 import { usePlayer } from "../hooks/usePlayer";
 import Player from "./Player";
 import { FilmIcon } from "./Brand";
-import { ArrowLeftIcon, CloseIcon, LockIcon, SearchIcon } from "./Icons";
+import { AlertIcon, ArrowLeftIcon, CloseIcon, LockIcon, SearchIcon, TrashIcon } from "./Icons";
 import ThemeSwitcher from "./ThemeSwitcher";
 import StreamList, { type ListState } from "./StreamList";
 import FeaturedHero from "./FeaturedHero";
@@ -148,12 +148,17 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const [smartSync, setSmartSync] = useState<SmartSyncState | null>(null);
   const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
   const [monitoringSync, setMonitoringSync] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<StreamItem | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [deleteError, setDeleteError] = useState("");
   const smartSyncRequestRef = useRef(0);
   const startupCheckRef = useRef(false);
   const syncProgressRef = useRef<HTMLElement>(null);
+  const deleteModalRef = useRef<HTMLElement>(null);
   const syncBlocking = syncProgress?.status === "queued" || syncProgress?.status === "running";
   const openingBlocking = !!openingVideo && !syncBlocking;
-  const pageBlocking = syncBlocking || openingBlocking;
+  const deleteBlocking = !!pendingDelete && !syncBlocking && !openingBlocking;
+  const pageBlocking = syncBlocking || openingBlocking || deleteBlocking;
 
   useEffect(() => {
     setSettings(loadSettings());
@@ -172,6 +177,60 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     setProgressMap(clearProgress(id));
   }, []);
 
+  const requestDelete = useCallback((item: StreamItem) => {
+    setDeleteError("");
+    setPendingDelete(item);
+  }, []);
+
+  const cancelDelete = useCallback(() => {
+    if (deleting) return;
+    setPendingDelete(null);
+    setDeleteError("");
+  }, [deleting]);
+
+  const confirmDelete = useCallback(async () => {
+    if (!pendingDelete || deleting) return;
+    const id = String(pendingDelete.id);
+    setDeleting(true);
+    setDeleteError("");
+    try {
+      const res = await apiFetch(token, `/api/streams/${encodeURIComponent(id)}`, { method: "DELETE" });
+      if (!res.ok) {
+        const data: any = await res.json().catch(() => ({}));
+        throw new Error(data?.error ? String(data.error) : `Could not delete stream (HTTP ${res.status}).`);
+      }
+      setItems((prev) => {
+        const next = prev.filter((it) => String(it.id) !== id);
+        saveCachedStreams(next);
+        return next;
+      });
+      setProgressMap(clearProgress(id));
+      setFavorites(removeFavorite(id));
+      setPendingDelete(null);
+      if (screen === "player" && active && String(active.id) === id) {
+        router.push("/");
+      }
+    } catch (err) {
+      if (err instanceof AuthError) {
+        setPendingDelete(null);
+        authFailRef.current();
+      } else {
+        setDeleteError(err instanceof Error ? err.message : String(err));
+      }
+    } finally {
+      setDeleting(false);
+    }
+  }, [pendingDelete, deleting, token, screen, active, router]);
+
+  useEffect(() => {
+    if (!deleteBlocking) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") cancelDelete();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [deleteBlocking, cancelDelete]);
+
   useEffect(() => {
     if (!pageBlocking) return;
     const previousOverflow = document.body.style.overflow;
@@ -179,12 +238,13 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     document.body.style.overflow = "hidden";
     document.documentElement.style.overflow = "hidden";
     if (syncBlocking) syncProgressRef.current?.focus();
-    else openingPanelRef.current?.focus();
+    else if (openingBlocking) openingPanelRef.current?.focus();
+    else if (deleteBlocking) deleteModalRef.current?.focus();
     return () => {
       document.body.style.overflow = previousOverflow;
       document.documentElement.style.overflow = previousDocumentOverflow;
     };
-  }, [pageBlocking, syncBlocking]);
+  }, [pageBlocking, syncBlocking, openingBlocking, deleteBlocking]);
 
   useEffect(
     () => () => {
@@ -796,6 +856,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               loading={listState === "loading"}
               onPlay={openPlayer}
               onToggleFavorite={handleToggleFavorite}
+              onDelete={settings.allowDelete ? requestDelete : undefined}
             />
           </>
         )}
@@ -839,6 +900,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   nextTitle={activeIndex >= 0 && activeIndex < items.length - 1 ? items[activeIndex + 1]?.title || `Stream ${activeIndex + 2}` : undefined}
                   isSaved={active ? Boolean(favorites[String(active.id)]) : false}
                   onToggleFavorite={active ? () => handleToggleFavorite(String(active.id)) : undefined}
+                  onDelete={settings.allowDelete && active ? () => requestDelete(active) : undefined}
                   theater={theater}
                   onToggleTheater={() => setTheater((t) => !t)}
                   onRetry={() => active && void select(active)}
@@ -870,6 +932,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               activeId={active ? String(active.id) : null}
               onSelect={openPlayer}
               onToggleFavorite={handleToggleFavorite}
+              onDelete={settings.allowDelete ? requestDelete : undefined}
               onReload={loadStreams}
             />
           )}
@@ -885,7 +948,49 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         )}
       </div>
 
-      {pageBlocking && <div className="sync-backdrop" aria-hidden="true" />}
+      {pageBlocking && (
+        <div
+          className="sync-backdrop"
+          aria-hidden="true"
+          onClick={deleteBlocking ? cancelDelete : undefined}
+        />
+      )}
+
+      {deleteBlocking && pendingDelete && (
+        <aside
+          className="confirm-dialog"
+          ref={deleteModalRef}
+          tabIndex={-1}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="delete-dialog-title"
+          aria-describedby="delete-dialog-desc"
+        >
+          <span className="confirm-dialog__icon" aria-hidden="true">
+            <TrashIcon size={22} />
+          </span>
+          <span className="eyebrow">Permanent action</span>
+          <h2 id="delete-dialog-title">Delete this stream?</h2>
+          <p id="delete-dialog-desc" className="confirm-dialog__desc">
+            <strong>{pendingDelete.title || `Stream #${pendingDelete.id}`}</strong> will be permanently removed from your stream library.
+          </p>
+          {deleteError && (
+            <p className="gate__error confirm-dialog__error" role="alert">
+              <AlertIcon size={15} />
+              <span>{deleteError}</span>
+            </p>
+          )}
+          <div className="confirm-dialog__actions">
+            <button type="button" className="btn btn--ghost" disabled={deleting} onClick={cancelDelete}>
+              Cancel
+            </button>
+            <button type="button" className="btn btn--danger" disabled={deleting} onClick={() => void confirmDelete()}>
+              {deleting ? <span className="spinner spinner--sm" aria-hidden="true" /> : <TrashIcon size={15} />}
+              <span>{deleting ? "Deleting…" : "Delete stream"}</span>
+            </button>
+          </div>
+        </aside>
+      )}
 
       {openingBlocking && openingVideo && (
         <aside

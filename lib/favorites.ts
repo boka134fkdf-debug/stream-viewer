@@ -26,3 +26,14 @@ export function toggleFavorite(id: string): Favorites {
   } catch {}
   return current;
 }
+
+export function removeFavorite(id: string): Favorites {
+  const current = loadFavorites();
+  if (id in current) {
+    delete current[id];
+    try {
+      localStorage.setItem(FAVORITES_KEY, JSON.stringify(current));
+    } catch {}
+  }
+  return current;
+}

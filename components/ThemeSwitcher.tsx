@@ -163,8 +163,20 @@ export default function ThemeSwitcher({
               <>
                 {token && (
                   <div className="mood__group">
-                    <p className="eyebrow">Library Sync</p>
+                    <p className="eyebrow">Library</p>
                     <SyncButton token={token} onStarted={onSyncStart} />
+                    <label className="switch">
+                      <span>
+                        <strong>Allow deleting streams</strong>
+                        <span className="switch__hint">Shows a delete button on stream cards and the player. Confirmation is always required.</span>
+                      </span>
+                      <input
+                        type="checkbox"
+                        role="switch"
+                        checked={settings.allowDelete}
+                        onChange={(e) => onChange({ allowDelete: e.target.checked })}
+                      />
+                    </label>
                   </div>
                 )}
                 <div className="mood__group">

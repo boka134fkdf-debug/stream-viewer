@@ -5,9 +5,11 @@ export interface Settings {
   autoVlc: boolean;
   /** Build a filmstrip + hover preview for the scrub bar (downloads a few segments once per stream). */
   scenePreview: boolean;
+  /** Show delete buttons on stream cards and the player (still requires confirmation). */
+  allowDelete: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { autoVlc: false, scenePreview: true };
+export const DEFAULT_SETTINGS: Settings = { autoVlc: false, scenePreview: true, allowDelete: false };
 const DEFAULTS = DEFAULT_SETTINGS;
 
 export function loadSettings(): Settings {
@@ -15,7 +17,11 @@ export function loadSettings(): Settings {
     const raw = localStorage.getItem(KEY);
     if (!raw) return DEFAULTS;
     const p = JSON.parse(raw) as Partial<Settings>;
-    return { autoVlc: p.autoVlc === true, scenePreview: p.scenePreview !== false };
+    return {
+      autoVlc: p.autoVlc === true,
+      scenePreview: p.scenePreview !== false,
+      allowDelete: p.allowDelete === true,
+    };
   } catch {
     return DEFAULTS;
   }

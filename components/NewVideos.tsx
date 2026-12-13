@@ -9,7 +9,7 @@ import type { Watched } from "../lib/watched";
 import { useCardPreviewGesture } from "../hooks/useCardPreviewGesture";
 import { FilmIcon } from "./Brand";
 import CardLivePreview from "./CardLivePreview";
-import { BookmarkIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, EyeIcon, PlayIcon } from "./Icons";
+import { BookmarkIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, EyeIcon, PlayIcon, TrashIcon } from "./Icons";
 
 interface Props {
   items: StreamItem[];
@@ -21,6 +21,7 @@ interface Props {
   loading?: boolean;
   onPlay: (item: StreamItem) => void;
   onToggleFavorite?: (id: string) => void;
+  onDelete?: (item: StreamItem) => void;
 }
 
 function formatAddedDate(value?: string): string {
@@ -39,6 +40,7 @@ function NewVideoCard({
   isSaved,
   onPlay,
   onToggleFavorite,
+  onDelete,
 }: {
   item: StreamItem;
   token: string;
@@ -48,6 +50,7 @@ function NewVideoCard({
   isSaved: boolean;
   onPlay: (item: StreamItem) => void;
   onToggleFavorite?: (id: string) => void;
+  onDelete?: (item: StreamItem) => void;
 }) {
   const id = String(item.id);
   const cardRef = useRef<HTMLElement>(null);
@@ -140,6 +143,18 @@ function NewVideoCard({
       </button>
 
       <div className="card-actions" data-card-action="group">
+        {onDelete && (
+          <button
+            type="button"
+            data-card-action="delete"
+            className="card-icon-btn card-icon-btn--danger"
+            aria-label={`Delete ${title}`}
+            title={`Delete ${title}`}
+            onClick={() => onDelete(item)}
+          >
+            <TrashIcon size={13} />
+          </button>
+        )}
         {onToggleFavorite && (
           <button
             type="button"
@@ -184,6 +199,7 @@ export default function NewVideos({
   loading = false,
   onPlay,
   onToggleFavorite,
+  onDelete,
 }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const latest = useMemo(
@@ -258,6 +274,7 @@ export default function NewVideos({
               isSaved={Boolean(favorites[id])}
               onPlay={onPlay}
               onToggleFavorite={onToggleFavorite}
+              onDelete={onDelete}
             />
           );
         })}

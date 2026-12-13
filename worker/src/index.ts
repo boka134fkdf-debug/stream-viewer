@@ -6,7 +6,7 @@ function corsHeaders(env: Env): Record<string, string> {
   return {
     "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN,
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
-    "Access-Control-Allow-Methods": "GET, HEAD, POST, OPTIONS",
+    "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
     "Access-Control-Expose-Headers": "Content-Length, Content-Range",
     Vary: "Origin",
   };
@@ -849,6 +849,23 @@ export default {
       if (req.method === "GET" && url.pathname === "/api/streams") {
         const items = await fetchStreamItems(env);
         return json(env, { items: await Promise.all(items.map((it) => publicItem(it, env))) });
+      }
+
+      const deleteMatch = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
+      if (req.method === "DELETE" && deleteMatch) {
+        const streamId = decodeURIComponent(deleteMatch[1]);
+        const upstream = await fetch(
+          `${env.STREAM_API_BASE_URL.replace(/\/$/, "")}/streams/${encodeURIComponent(streamId)}`,
+          { method: "DELETE", headers: { "User-Agent": UA } }
+        );
+        if (upstream.status === 404) return json(env, { error: "Stream not found" }, 404);
+        if (!upstream.ok) {
+          const errBody: any = await upstream.json().catch(() => null);
+          const message = errBody?.detail || errBody?.error || `Upstream delete failed (HTTP ${upstream.status})`;
+          return json(env, { error: String(message) }, upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502);
+        }
+        const body = upstream.status === 204 ? null : await upstream.json().catch(() => null);
+        return json(env, { ok: true, id: streamId, ...(body && typeof body === "object" ? body : {}) }, 200);
       }
 
       if (req.method === "GET" && url.pathname === "/api/sync/progress") {

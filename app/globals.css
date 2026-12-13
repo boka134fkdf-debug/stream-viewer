@@ -451,6 +451,35 @@ button:disabled {
   box-shadow: var(--glass-specular-strong), 0 6px 20px rgb(var(--accent-rgb) / 0.2);
 }
 
+.btn--danger {
+  border-color: rgb(var(--danger-rgb) / 0.65);
+  border-top-color: rgba(255, 255, 255, 0.45);
+  background: linear-gradient(180deg, rgb(var(--danger-rgb) / 0.94) 0%, rgb(var(--danger-rgb) / 0.78) 100%);
+  color: #ffffff;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+  box-shadow: inset 0 1px 1.5px rgba(255, 255, 255, 0.42), 0 10px 28px rgb(var(--danger-rgb) / 0.34);
+}
+
+.btn--danger:hover:not(:disabled) {
+  transform: scale(1.025);
+  filter: brightness(1.08);
+  border-color: rgba(255, 255, 255, 0.6);
+  background: linear-gradient(180deg, rgb(var(--danger-rgb) / 0.98) 0%, rgb(var(--danger-rgb) / 0.84) 100%);
+  color: #ffffff;
+}
+
+.btn--danger-ghost {
+  background: rgb(var(--danger-rgb) / 0.12);
+  border-color: rgb(var(--danger-rgb) / 0.36);
+  color: var(--danger);
+}
+
+.btn--danger-ghost:hover:not(:disabled) {
+  background: rgb(var(--danger-rgb) / 0.22);
+  border-color: rgb(var(--danger-rgb) / 0.65);
+  color: var(--danger);
+}
+
 .btn--full {
   width: 100%;
 }
@@ -1754,6 +1783,12 @@ button:disabled {
   border-color: rgba(255, 255, 255, 0.45);
   background: rgb(var(--accent-rgb) / 0.9);
   color: var(--on-accent);
+}
+
+.card-icon-btn--danger:hover {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: rgb(var(--danger-rgb) / 0.9);
+  color: #ffffff;
 }
 
 .preview-toggle {
@@ -3485,6 +3520,77 @@ button:disabled {
   color: var(--muted);
 }
 
+.confirm-dialog {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 101;
+  width: min(430px, calc(100vw - 32px));
+  padding: 30px 26px 26px;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  text-align: center;
+  border: 1px solid var(--glass-border);
+  border-top-color: var(--glass-border-top);
+  border-radius: var(--radius-xl);
+  background: var(--glass-sheen), var(--glass-modal-bg);
+  box-shadow: var(--glass-specular-strong), 0 28px 80px rgba(0, 0, 0, 0.48);
+  backdrop-filter: var(--glass-filter-heavy);
+  -webkit-backdrop-filter: var(--glass-filter-heavy);
+  animation: modal-enter 280ms var(--spring) both;
+}
+
+.confirm-dialog__icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  border-radius: 50%;
+  border: 1px solid rgb(var(--danger-rgb) / 0.48);
+  background: rgb(var(--danger-rgb) / 0.16);
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.3);
+  color: var(--danger);
+}
+
+.confirm-dialog h2 {
+  font-size: 20px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+
+.confirm-dialog__desc {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.confirm-dialog__desc strong {
+  color: var(--text);
+}
+
+.confirm-dialog__error {
+  width: 100%;
+  justify-content: center;
+}
+
+.confirm-dialog__actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.confirm-dialog__actions .btn {
+  flex: 1 1 130px;
+}
+
 @keyframes modal-enter {
   from { opacity: 0; transform: translate(-50%, calc(-50% + 12px)) scale(0.95); }
   to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
@@ -4008,6 +4114,7 @@ html[data-style="minimal"] .stream-card:hover {
   .hero__loading-actions span,
   .sync-progress,
   .video-opening,
+  .confirm-dialog,
   .mood__panel,
   .eq-bars i,
   .icon-spin,
