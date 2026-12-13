@@ -2,17 +2,18 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../lib/settings";
+import { CheckIcon, SettingsIcon } from "./Icons";
 import SyncButton from "./SyncButton";
 
 export const THEME_KEY = "stream-viewer-theme";
 
 const THEMES = [
-  { id: "cozy", label: "Midnight", swatch: "#e8b64a", bar: "#0a0c12" },
-  { id: "light", label: "Light", swatch: "#bf5b7e", bar: "#fff8fa" },
-  { id: "lavender", label: "Lavender", swatch: "#bea4f5", bar: "#191627" },
-  { id: "ocean", label: "Ocean", swatch: "#69c9dd", bar: "#0f1b27" },
-  { id: "mint", label: "Mint", swatch: "#429167", bar: "#f0faf4" },
-  { id: "sunset", label: "Sunset", swatch: "#ffa66f", bar: "#26171f" },
+  { id: "cozy", label: "Cinema", swatch: "#e11d48", bar: "#06060a" },
+  { id: "light", label: "Studio", swatch: "#be123c", bar: "#f8f9fc" },
+  { id: "lavender", label: "Amethyst", swatch: "#a78bfa", bar: "#0e0c1a" },
+  { id: "ocean", label: "Ocean", swatch: "#38bdf8", bar: "#08121d" },
+  { id: "mint", label: "Mint", swatch: "#0f766e", bar: "#f2fbf7" },
+  { id: "sunset", label: "Amber", swatch: "#f59e0b", bar: "#140d0a" },
 ] as const;
 
 function apply(id: string) {
@@ -22,7 +23,7 @@ function apply(id: string) {
   return t.id;
 }
 
-/** "Color mood" picker, same six moods as the offline library. Saved on this device. */
+/** Theme & playback settings popover, persisted locally on this device. */
 export default function ThemeSwitcher({
   settings,
   onChange,
@@ -66,47 +67,77 @@ export default function ThemeSwitcher({
 
   return (
     <div className="mood" ref={root}>
-      <button type="button" className="btn mood__btn" aria-expanded={open} aria-controls="mood-panel" onClick={() => setOpen((o) => !o)}>
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 8.5a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7Z" /><path d="m19.4 15 .1.1a1.8 1.8 0 0 1-2.5 2.5l-.1-.1a1.8 1.8 0 0 0-3 .9v.2a1.8 1.8 0 0 1-3.6 0v-.2a1.8 1.8 0 0 0-3-.9l-.1.1a1.8 1.8 0 0 1-2.5-2.5l.1-.1a1.8 1.8 0 0 0-.9-3H3.7a1.8 1.8 0 0 1 0-3.6h.2a1.8 1.8 0 0 0 .9-3l-.1-.1a1.8 1.8 0 0 1 2.5-2.5l.1.1a1.8 1.8 0 0 0 3-.9v-.2a1.8 1.8 0 0 1 3.6 0v.2a1.8 1.8 0 0 0 3 .9l.1-.1a1.8 1.8 0 0 1 2.5 2.5l-.1.1a1.8 1.8 0 0 0 .9 3h.2a1.8 1.8 0 0 1 0 3.6h-.2a1.8 1.8 0 0 0-.9 3Z" /></svg>
-        {onAutoVlc ? "Settings" : "Mood"}
+      <button
+        type="button"
+        className="btn btn--ghost mood__btn"
+        aria-expanded={open}
+        aria-controls="mood-panel"
+        aria-label={onAutoVlc ? "Settings and theme" : "Color theme"}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <SettingsIcon size={17} />
+        <span className="mood__btn-label">{onAutoVlc ? "Settings" : "Theme"}</span>
       </button>
       {open && (
-        <div id="mood-panel" className="mood__panel" role="dialog" aria-label="Color mood">
+        <div id="mood-panel" className="mood__panel" role="dialog" aria-label={onAutoVlc ? "Settings" : "Color theme"}>
           <div className="mood__head">
-            <h2>{onAutoVlc ? "Settings" : "Make it yours"}</h2>
+            <h2>{onAutoVlc ? "Preferences" : "Appearance"}</h2>
             <p className="eyebrow">Saved on this device</p>
           </div>
-          <div className="mood__grid">
-            {THEMES.map((t) => (
-              <button key={t.id} type="button" className="mood__opt" aria-pressed={theme === t.id} onClick={() => choose(t.id)}>
-                <span className="mood__swatch" style={{ background: t.swatch }} aria-hidden="true" />
-                {t.label}
-              </button>
-            ))}
+          <div className="mood__grid" role="group" aria-label="Theme presets">
+            {THEMES.map((t) => {
+              const selected = theme === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  className="mood__opt"
+                  aria-pressed={selected}
+                  onClick={() => choose(t.id)}
+                >
+                  <span className="mood__swatch" style={{ background: t.swatch }} aria-hidden="true">
+                    {selected && <CheckIcon size={12} />}
+                  </span>
+                  <span>{t.label}</span>
+                </button>
+              );
+            })}
           </div>
           {settings && onChange && (
             <div className="mood__section">
               {token && (
-                <>
-                  <p className="eyebrow">Library</p>
+                <div className="mood__group">
+                  <p className="eyebrow">Library Sync</p>
                   <SyncButton token={token} onStarted={onSyncStart} />
-                </>
+                </div>
               )}
-              <p className="eyebrow">Playback</p>
-              <label className="switch">
-                <span>
-                  <strong>Open in VLC automatically</strong>
-                  <span className="muted">Hand the stream to VLC when you select it. Needed for AV1 on older iPhones.</span>
-                </span>
-                <input type="checkbox" role="switch" checked={settings.autoVlc} onChange={(e) => onChange({ autoVlc: e.target.checked })} />
-              </label>
-              <label className="switch">
-                <span>
-                  <strong>Scene preview on the seek bar</strong>
-                  <span className="muted">Builds a filmstrip once per stream in the background. Uses extra data; turn off on slow connections.</span>
-                </span>
-                <input type="checkbox" role="switch" checked={settings.scenePreview} onChange={(e) => onChange({ scenePreview: e.target.checked })} />
-              </label>
+              <div className="mood__group">
+                <p className="eyebrow">Playback</p>
+                <label className="switch">
+                  <span>
+                    <strong>Open in VLC automatically</strong>
+                    <span className="switch__hint">Hand streams directly to VLC. Helpful for AV1 on older iPhones.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={settings.autoVlc}
+                    onChange={(e) => onChange({ autoVlc: e.target.checked })}
+                  />
+                </label>
+                <label className="switch">
+                  <span>
+                    <strong>Scene preview filmstrip</strong>
+                    <span className="switch__hint">Generates hover & scrub thumbnails in the background. Uses extra data.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={settings.scenePreview}
+                    onChange={(e) => onChange({ scenePreview: e.target.checked })}
+                  />
+                </label>
+              </div>
             </div>
           )}
         </div>

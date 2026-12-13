@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, AuthError } from "../lib/api";
+import { RefreshIcon } from "./Icons";
 
 type Status = "idle" | "busy" | "done" | "error";
 
@@ -42,8 +43,9 @@ export default function SyncButton({ token, onStarted }: { token: string; onStar
 
   return (
     <div className="sync">
-      <button type="button" className="btn" onClick={start} disabled={status === "busy" || status === "done"}>
-        {status === "busy" ? "Starting…" : "Sync streams"}
+      <button type="button" className="btn btn--full" onClick={start} disabled={status === "busy" || status === "done"}>
+        <RefreshIcon size={16} className={status === "busy" ? "icon-spin" : undefined} />
+        <span>{status === "busy" ? "Starting sync…" : status === "done" ? "Sync queued" : "Sync all streams"}</span>
       </button>
       {message && (
         <span className={"sync__msg " + (status === "error" ? "error" : "muted")} role={status === "error" ? "alert" : "status"}>

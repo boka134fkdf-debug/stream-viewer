@@ -11,6 +11,7 @@ import { useScenePreview, type PreviewSource } from "../hooks/useScenePreview";
 import { usePlayer } from "../hooks/usePlayer";
 import Player from "./Player";
 import { FilmIcon } from "./Brand";
+import { ArrowLeftIcon, CloseIcon, LockIcon, SearchIcon } from "./Icons";
 import ThemeSwitcher from "./ThemeSwitcher";
 import StreamList, { type ListState } from "./StreamList";
 import FeaturedHero from "./FeaturedHero";
@@ -96,6 +97,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const [active, setActive] = useState<StreamItem | null>(null);
   const [requestedId, setRequestedId] = useState<string | null>(null);
   const [openingVideo, setOpeningVideo] = useState<StreamItem | null>(null);
+  const [theater, setTheater] = useState(false);
+  const [activeNav, setActiveNav] = useState<"home" | "streams">("home");
   const autoSelectRef = useRef(false);
   const openingVideoRef = useRef(false);
   const openingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -112,10 +115,12 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const syncBlocking = syncProgress?.status === "queued" || syncProgress?.status === "running";
   const openingBlocking = !!openingVideo && !syncBlocking;
   const pageBlocking = syncBlocking || openingBlocking;
+
   useEffect(() => {
     setSettings(loadSettings());
     setWatched(loadWatched());
   }, []);
+
   useEffect(() => {
     if (!pageBlocking) return;
     const previousOverflow = document.body.style.overflow;
@@ -129,9 +134,49 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       document.documentElement.style.overflow = previousDocumentOverflow;
     };
   }, [pageBlocking, syncBlocking]);
-  useEffect(() => () => {
-    if (openingTimeoutRef.current) clearTimeout(openingTimeoutRef.current);
-  }, []);
+
+  useEffect(
+    () => () => {
+      if (openingTimeoutRef.current) clearTimeout(openingTimeoutRef.current);
+    },
+    []
+  );
+
+  // Track active nav section on library screen and bind "/" to quick search.
+  useEffect(() => {
+    if (screen !== "library") return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable)) {
+        return;
+      }
+      e.preventDefault();
+      const input = document.getElementById("stream-search") as HTMLInputElement | null;
+      if (input) {
+        input.scrollIntoView({ behavior: "smooth", block: "center" });
+        input.focus({ preventScroll: true });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    const catalogEl = document.getElementById("streams");
+    if (!catalogEl) return () => window.removeEventListener("keydown", onKeyDown);
+    const observer = new IntersectionObserver(
+      (entries) => {
+        const entry = entries[0];
+        if (!entry) return;
+        setActiveNav(entry.isIntersecting || entry.boundingClientRect.top < 120 ? "streams" : "home");
+      },
+      { rootMargin: "-100px 0px -55% 0px", threshold: 0 }
+    );
+    observer.observe(catalogEl);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      observer.disconnect();
+    };
+  }, [screen]);
+
   const [durations, setDurations] = useState<Durations>({});
   useEffect(() => setDurations(loadDurations()), []);
   const autoVlcRef = useRef(false);
@@ -168,9 +213,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     const res = await apiFetch(token, "/api/sync/progress");
     const data: unknown = await res.json();
     if (!res.ok) {
-      const message = data && typeof data === "object" && "error" in data
-        ? String(data.error)
-        : `Could not read sync progress (HTTP ${res.status}).`;
+      const message =
+        data && typeof data === "object" && "error" in data
+          ? String(data.error)
+          : `Could not read sync progress (HTTP ${res.status}).`;
       throw new Error(message);
     }
     if (!isSyncProgress(data)) throw new Error("The Worker returned invalid sync progress.");
@@ -178,20 +224,22 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [token]);
 
   const onSyncStarted = useCallback((scope: "all" | "stream" = "all", streamId: string | null = null) => {
-    setSyncProgress((current) => current && ["queued", "running"].includes(current.status)
-      ? current
-      : {
-          status: "queued",
-          progress: 0,
-          completed: 0,
-          total: 0,
-          failed: 0,
-          message: "Sync queued. Waiting for the GitHub workflow…",
-          run_id: null,
-          scope,
-          stream_id: streamId,
-          updated_at: Date.now(),
-        });
+    setSyncProgress((current) =>
+      current && ["queued", "running"].includes(current.status)
+        ? current
+        : {
+            status: "queued",
+            progress: 0,
+            completed: 0,
+            total: 0,
+            failed: 0,
+            message: "Sync queued. Waiting for the GitHub workflow…",
+            run_id: null,
+            scope,
+            stream_id: streamId,
+            updated_at: Date.now(),
+          }
+    );
     setMonitoringSync(true);
   }, []);
 
@@ -215,9 +263,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             schedule(2_000);
             return;
           }
-          setSyncProgress((current) => current
-            ? { ...current, status: "failed", message: "GitHub has not sent a progress update. Check the Actions run or retry from Settings." }
-            : current);
+          setSyncProgress((current) =>
+            current
+              ? { ...current, status: "failed", message: "GitHub has not sent a progress update. Check the Actions run or retry from Settings." }
+              : current
+          );
           setMonitoringSync(false);
           return;
         }
@@ -234,9 +284,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         }
         failedReads += 1;
         if (failedReads >= 6) {
-          setSyncProgress((current) => current
-            ? { ...current, message: "Progress updates are temporarily unavailable. The sync may still be running." }
-            : current);
+          setSyncProgress((current) =>
+            current
+              ? { ...current, message: "Progress updates are temporarily unavailable. The sync may still be running." }
+              : current
+          );
           setMonitoringSync(false);
           return;
         }
@@ -250,93 +302,99 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     };
   }, [monitoringSync, readSyncProgress]);
 
-  const checkLibraryOnStartup = useCallback(async (item: StreamItem) => {
-    try {
-      const current = await readSyncProgress();
-      if (current.status === "queued" || current.status === "running") {
-        setSyncProgress(current);
-        setMonitoringSync(true);
-        return;
-      }
-
-      const res = await apiFetch(token, "/api/sync/check", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ stream_id: String(item.id) }),
-      });
-      const data: any = await res.json().catch(() => ({}));
-      if (res.status === 202 && data?.syncing === true) {
-        onSyncStarted();
-        return;
-      }
-      if (!res.ok) throw new Error(data?.error ? String(data.error) : `Background stream check failed (HTTP ${res.status}).`);
-      if (data?.ready !== true) throw new Error("The background stream check returned an invalid response.");
-      setSyncProgress(null);
-    } catch (err) {
-      if (err instanceof AuthError) {
-        authFailRef.current();
-        return;
-      }
-      setSyncProgress({
-        status: "failed",
-        progress: 0,
-        completed: 0,
-        total: 0,
-        failed: 0,
-        message: `Background check failed: ${err instanceof Error ? err.message : String(err)}`,
-        run_id: null,
-        scope: "all",
-        stream_id: null,
-        updated_at: Date.now(),
-      });
-    }
-  }, [onSyncStarted, readSyncProgress, token]);
-
-  const prepareSelectedStream = useCallback(async (item: StreamItem): Promise<boolean> => {
-    const requestId = ++smartSyncRequestRef.current;
-    setSmartSync({ item, status: "checking", message: "Checking the stream and its first segment…" });
-    try {
-      for (let attempt = 0; attempt < 120; attempt++) {
-        if (requestId !== smartSyncRequestRef.current) return false;
-        const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/prepare`, {
-          method: "POST",
-        });
-        const data = await res.json().catch(() => ({}));
-        if (requestId !== smartSyncRequestRef.current) return false;
-        if (res.ok && data?.ready === true) {
-          setSmartSync(null);
-          return true;
+  const checkLibraryOnStartup = useCallback(
+    async (item: StreamItem) => {
+      try {
+        const current = await readSyncProgress();
+        if (current.status === "queued" || current.status === "running") {
+          setSyncProgress(current);
+          setMonitoringSync(true);
+          return;
         }
+
+        const res = await apiFetch(token, "/api/sync/check", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ stream_id: String(item.id) }),
+        });
+        const data: any = await res.json().catch(() => ({}));
         if (res.status === 202 && data?.syncing === true) {
-          onSyncStarted(data.scope === "stream" ? "stream" : "all", data.scope === "stream" ? String(item.id) : null);
+          onSyncStarted();
+          return;
+        }
+        if (!res.ok) throw new Error(data?.error ? String(data.error) : `Background stream check failed (HTTP ${res.status}).`);
+        if (data?.ready !== true) throw new Error("The background stream check returned an invalid response.");
+        setSyncProgress(null);
+      } catch (err) {
+        if (err instanceof AuthError) {
+          authFailRef.current();
+          return;
+        }
+        setSyncProgress({
+          status: "failed",
+          progress: 0,
+          completed: 0,
+          total: 0,
+          failed: 0,
+          message: `Background check failed: ${err instanceof Error ? err.message : String(err)}`,
+          run_id: null,
+          scope: "all",
+          stream_id: null,
+          updated_at: Date.now(),
+        });
+      }
+    },
+    [onSyncStarted, readSyncProgress, token]
+  );
+
+  const prepareSelectedStream = useCallback(
+    async (item: StreamItem): Promise<boolean> => {
+      const requestId = ++smartSyncRequestRef.current;
+      setSmartSync({ item, status: "checking", message: "Checking the stream and its first segment…" });
+      try {
+        for (let attempt = 0; attempt < 120; attempt++) {
+          if (requestId !== smartSyncRequestRef.current) return false;
+          const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/prepare`, {
+            method: "POST",
+          });
+          const data = await res.json().catch(() => ({}));
+          if (requestId !== smartSyncRequestRef.current) return false;
+          if (res.ok && data?.ready === true) {
+            setSmartSync(null);
+            return true;
+          }
+          if (res.status === 202 && data?.syncing === true) {
+            onSyncStarted(data.scope === "stream" ? "stream" : "all", data.scope === "stream" ? String(item.id) : null);
+            setSmartSync({
+              item,
+              status: "syncing",
+              message: data.deduplicated
+                ? "A sync is already in progress. Waiting for fresh segments…"
+                : "Expired segments found. Syncing this video before playback…",
+            });
+            await new Promise<void>((resolve) => setTimeout(resolve, 2_000));
+            continue;
+          }
+          throw new Error(data?.error ? String(data.error) : `Could not check stream (HTTP ${res.status}).`);
+        }
+        throw new Error("Sync is taking longer than expected. You can retry from the home screen.");
+      } catch (err) {
+        if (requestId !== smartSyncRequestRef.current) return false;
+        if (err instanceof AuthError) {
+          setSmartSync(null);
+          authFailRef.current();
+        } else {
           setSmartSync({
             item,
-            status: "syncing",
-            message: data.deduplicated
-              ? "A sync is already in progress. Waiting for fresh segments…"
-              : "Expired segments found. Syncing this video before playback…",
+            status: "error",
+            message: err instanceof Error ? err.message : String(err),
           });
-          await new Promise<void>((resolve) => setTimeout(resolve, 2_000));
-          continue;
         }
-        throw new Error(data?.error ? String(data.error) : `Could not check stream (HTTP ${res.status}).`);
+        return false;
       }
-      throw new Error("Sync is taking longer than expected. You can retry from the home screen.");
-    } catch (err) {
-      if (requestId !== smartSyncRequestRef.current) return false;
-      if (err instanceof AuthError) {
-        setSmartSync(null);
-        authFailRef.current();
-      } else {
-        setSmartSync({
-          item,
-          status: "error",
-          message: err instanceof Error ? err.message : String(err),
-        });
-      }
-      return false;
-    }
-  }, [onSyncStarted, token]);
+    },
+    [onSyncStarted, token]
+  );
 
   const stopSmartSync = useCallback(() => {
     smartSyncRequestRef.current++;
@@ -379,13 +437,13 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
 
   const select = useCallback(
     async (item: StreamItem, alreadyPrepared = false) => {
-      const ticket = ++ticketRef.current; // a newer click wins over a slower earlier one
+      const ticket = ++ticketRef.current;
       setActive(item);
       setPreviewSrc(null);
       actions.begin("Finding stream…");
       try {
         const prepared = alreadyPrepared || takePreparedStream(String(item.id));
-        const isReady = prepared || await prepareSelectedStream(item);
+        const isReady = prepared || (await prepareSelectedStream(item));
         if (ticket !== ticketRef.current) return;
         if (!isReady) {
           actions.fail("The stream could not be prepared. Check the sync status and try again.");
@@ -404,7 +462,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           const url = withToken(API_BASE + proxyPath(data.child_url, data.page_url ?? ""), token);
           actions.openExternal(url);
           setWatched(markWatched(String(item.id)));
-          window.location.href = vlcLink(url); // the "Open in VLC again" button covers browsers that block this
+          window.location.href = vlcLink(url);
           return;
         }
         setPreviewSrc({ key: String(item.id), url: API_BASE + proxyPath(data.child_url, data.page_url ?? "") });
@@ -429,35 +487,39 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     void select(item);
   }, [screen, listState, requestedId, items, select]);
 
-  const openPlayer = useCallback(async (item: StreamItem) => {
-    if (openingVideoRef.current) return;
-    openingVideoRef.current = true;
-    setOpeningVideo(item);
-    let navigationRequested = false;
-    try {
-      if (!(await prepareSelectedStream(item))) return;
-      rememberPreparedStream(String(item.id));
-      router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`);
-      navigationRequested = true;
-      openingTimeoutRef.current = setTimeout(() => {
-        if (screen !== "library" || !openingVideoRef.current) return;
-        openingVideoRef.current = false;
-        setOpeningVideo(null);
-        setSmartSync({ item, status: "error", message: "The player did not open. Please try selecting the video again." });
-      }, 30_000);
-    } catch (err) {
-      setSmartSync({
-        item,
-        status: "error",
-        message: err instanceof Error ? err.message : String(err),
-      });
-    } finally {
-      if (!navigationRequested) {
-        openingVideoRef.current = false;
-        setOpeningVideo(null);
+  const openPlayer = useCallback(
+    async (item: StreamItem) => {
+      if (openingVideoRef.current) return;
+      openingVideoRef.current = true;
+      setOpeningVideo(item);
+      let navigationRequested = false;
+      try {
+        if (!(await prepareSelectedStream(item))) return;
+        rememberPreparedStream(String(item.id));
+        router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`);
+        navigationRequested = true;
+        openingTimeoutRef.current = setTimeout(() => {
+          if (screen !== "library" || !openingVideoRef.current) return;
+          openingVideoRef.current = false;
+          setOpeningVideo(null);
+          setSmartSync({ item, status: "error", message: "The player did not open. Please try selecting the video again." });
+        }, 30_000);
+      } catch (err) {
+        setSmartSync({
+          item,
+          status: "error",
+          message: err instanceof Error ? err.message : String(err),
+        });
+      } finally {
+        if (!navigationRequested) {
+          openingVideoRef.current = false;
+          setOpeningVideo(null);
+        }
       }
-    }
-  }, [prepareSelectedStream, router, screen]);
+    },
+    [prepareSelectedStream, router, screen]
+  );
+
   const selectFromPlaylist = useCallback(
     async (item: StreamItem) => {
       if (openingVideoRef.current) return;
@@ -475,91 +537,183 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     [prepareSelectedStream, router, select]
   );
 
-  // The API's value wins; otherwise whatever the player learned.
   const durationOf = (i: StreamItem) => i.duration ?? durations[String(i.id)];
   const activeIndex = active ? items.findIndex((i) => String(i.id) === String(active.id)) : -1;
   const title = active
     ? active.title || `#${activeIndex + 1} · ${active.resolution || "unknown"}`
     : "No stream selected";
+
   const playNext = useCallback(() => {
     if (activeIndex < 0 || activeIndex >= items.length - 1) return;
     const next = items[activeIndex + 1];
     void selectFromPlaylist(next);
   }, [activeIndex, items, selectFromPlaylist]);
 
+  const scrollHome = useCallback(() => {
+    setActiveNav("home");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }, []);
+
+  const scrollRecent = useCallback(() => {
+    document.getElementById("recent")?.scrollIntoView({ behavior: "smooth" });
+  }, []);
+
   const browseStreams = useCallback(() => {
+    setActiveNav("streams");
     document.getElementById("streams")?.scrollIntoView({ behavior: "smooth" });
   }, []);
 
   const focusSearch = useCallback(() => {
-    document.getElementById("stream-search")?.focus();
+    setActiveNav("streams");
+    const input = document.getElementById("stream-search") as HTMLInputElement | null;
+    if (input) {
+      input.scrollIntoView({ behavior: "smooth", block: "center" });
+      input.focus({ preventScroll: true });
+    }
   }, []);
 
   return (
     <main
-      className={`app page-enter${screen === "library" ? " app--library" : " app--player"}`}
+      className={`app page-enter${screen === "library" ? " app--library" : " app--player"}${theater ? " app--theater" : ""}`}
       id="home"
     >
       <div className="app__content" inert={pageBlocking ? true : undefined}>
         <header className="topbar">
-          <div className="brand">
-            <span className="brand__logo brand__logo--mark">
-              <FilmIcon />
-            </span>
-            <div>
-              <p className="eyebrow">{screen === "player" ? "Now playing" : "Private collection"}</p>
-              <h1 className="brand__title">{screen === "player" ? "Stream Viewer" : "STREAM VIEWER"}</h1>
+          <div className="topbar__inner">
+            <div className="topbar__left">
+              {screen === "player" ? (
+                <button type="button" className="btn btn--ghost topbar__back" onClick={() => router.push("/")}>
+                  <ArrowLeftIcon size={17} />
+                  <span>Library</span>
+                </button>
+              ) : (
+                <button type="button" className="brand brand--button" onClick={scrollHome} aria-label="Stream Viewer Home">
+                  <span className="brand__logo">
+                    <FilmIcon size={20} />
+                  </span>
+                  <span className="brand__copy">
+                    <span className="brand__title">Stream Viewer</span>
+                    <span className="brand__sub">Private Cinema</span>
+                  </span>
+                </button>
+              )}
+
+              {screen === "library" && (
+                <nav className="topbar__nav" aria-label="Primary sections">
+                  <button
+                    type="button"
+                    className={"topbar__nav-link" + (activeNav === "home" ? " topbar__nav-link--active" : "")}
+                    onClick={scrollHome}
+                  >
+                    Featured
+                  </button>
+                  <button type="button" className="topbar__nav-link" onClick={scrollRecent}>
+                    Recent
+                  </button>
+                  <button
+                    type="button"
+                    className={"topbar__nav-link" + (activeNav === "streams" ? " topbar__nav-link--active" : "")}
+                    onClick={browseStreams}
+                  >
+                    Catalog
+                  </button>
+                </nav>
+              )}
+            </div>
+
+            {screen === "player" && (
+              <div className="topbar__crumb" aria-hidden="true">
+                <span className="topbar__crumb-brand">Stream Viewer</span>
+                <span className="topbar__crumb-sep">/</span>
+                <span className="topbar__crumb-title">{title}</span>
+              </div>
+            )}
+
+            <div className="topbar__right">
+              {screen === "library" && (
+                <button
+                  type="button"
+                  className="topbar__search-trigger"
+                  aria-label="Search streams"
+                  onClick={focusSearch}
+                >
+                  <SearchIcon size={16} />
+                  <span className="topbar__search-text">Search library…</span>
+                  <kbd className="topbar__search-kbd">/</kbd>
+                </button>
+              )}
+
+              <ThemeSwitcher
+                settings={settings}
+                token={token}
+                onSyncStart={onSyncStarted}
+                onChange={(patch) => {
+                  const next = { ...settings, ...patch };
+                  setSettings(next);
+                  saveSettings(next);
+                }}
+              />
+
+              <button
+                type="button"
+                className="btn btn--ghost topbar__lock"
+                onClick={onLock}
+                aria-label="Lock library"
+                title="Lock library"
+              >
+                <LockIcon size={16} />
+                <span className="topbar__lock-label">Lock</span>
+              </button>
             </div>
           </div>
-          {screen === "library" && (
-            <button type="button" className="search-button" aria-label="Search streams" onClick={focusSearch}>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.8" cy="10.8" r="6.8" /><path d="m16 16 5 5" /></svg>
-            </button>
-          )}
-          {screen === "player" && (
-            <div className="topbar__actions">
-              <button type="button" className="btn" onClick={() => router.push("/")}>
-                Back to streams
-              </button>
-              <button type="button" className="link-btn" onClick={onLock}>
-                Lock
-              </button>
-            </div>
-          )}
-          <ThemeSwitcher
-            settings={settings}
-            token={token}
-            onSyncStart={onSyncStarted}
-            onChange={(patch) => {
-              const next = { ...settings, ...patch };
-              setSettings(next);
-              saveSettings(next);
-            }}
-          />
         </header>
+
         {screen === "library" && (
           <>
-            <FeaturedHero items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} onBrowse={browseStreams} />
-            <NewVideos items={items} token={token} loading={listState === "loading"} onPlay={openPlayer} />
+            <FeaturedHero
+              items={items}
+              token={token}
+              durations={durations}
+              loading={listState === "loading"}
+              onPlay={openPlayer}
+              onBrowse={browseStreams}
+            />
+            <NewVideos
+              items={items}
+              token={token}
+              durations={durations}
+              watched={watched}
+              loading={listState === "loading"}
+              onPlay={openPlayer}
+            />
           </>
         )}
+
         {smartSync && (
           <div className="auto-sync" role={smartSync.status === "error" ? "alert" : "status"}>
-            {smartSync.status !== "error" && <span className="spinner" aria-hidden="true" />}
+            {smartSync.status !== "error" && <span className="spinner spinner--sm" aria-hidden="true" />}
             <div className="auto-sync__text">
               <strong>{smartSync.status === "error" ? "Could not prepare video" : `Preparing ${smartSync.item.title || "video"}`}</strong>
               <span>{smartSync.message}</span>
             </div>
             <div className="auto-sync__actions">
               {smartSync.status === "error" ? (
-                <button type="button" onClick={() => (screen === "library" ? void openPlayer(smartSync.item) : void select(smartSync.item))}>Retry</button>
+                <button
+                  type="button"
+                  onClick={() => (screen === "library" ? void openPlayer(smartSync.item) : void select(smartSync.item))}
+                >
+                  Retry
+                </button>
               ) : (
-                <button type="button" onClick={stopSmartSync}>Stop</button>
+                <button type="button" onClick={stopSmartSync}>
+                  Cancel
+                </button>
               )}
             </div>
           </div>
         )}
-        <div className={`layout layout--${screen}`}>
+
+        <div className={`layout layout--${screen}${theater ? " layout--theater" : ""}`}>
           {screen === "player" ? (
             <>
               <div className="player-col">
@@ -570,6 +724,9 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   frames={frames}
                   duration={active ? formatDuration(durationOf(active)) : ""}
                   badge={active?.label || active?.resolution || "IDLE"}
+                  resolution={active?.resolution}
+                  theater={theater}
+                  onToggleTheater={() => setTheater((t) => !t)}
                   onRetry={() => active && void select(active)}
                   onResume={actions.resume}
                   onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? playNext : undefined}
@@ -600,15 +757,19 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             />
           )}
         </div>
+
         {screen === "library" && (
           <BottomNav
-            onHome={() => window.scrollTo({ top: 0, behavior: "smooth" })}
+            activeTab={activeNav}
+            onHome={scrollHome}
             onStreams={browseStreams}
             onAccount={onLock}
           />
         )}
       </div>
+
       {pageBlocking && <div className="sync-backdrop" aria-hidden="true" />}
+
       {openingBlocking && openingVideo && (
         <aside
           className="video-opening"
@@ -620,11 +781,12 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           aria-describedby="video-opening-message"
         >
           <span className="spinner" aria-hidden="true" />
-          <span className="eyebrow">Preparing your stream</span>
+          <span className="eyebrow eyebrow--accent">Preparing stream</span>
           <strong id="video-opening-title">{openingVideo.title || "Opening video"}</strong>
-          <span id="video-opening-message">Checking availability and opening the player…</span>
+          <span id="video-opening-message">Verifying playback segments and opening the cinema player…</span>
         </aside>
       )}
+
       {syncProgress && syncProgress.status !== "idle" && (
         <aside
           className={`sync-progress sync-progress--${syncProgress.status}`}
@@ -638,17 +800,28 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         >
           <div className="sync-progress__head">
             <div className="sync-progress__title">
-              <span className="eyebrow">
-                {syncProgress.status === "queued" ? "Getting things ready" :
-                  syncProgress.status === "running" ? "Library sync" :
-                    syncProgress.status === "completed" ? "Sync complete" : "Sync needs attention"}
+              <span className="eyebrow eyebrow--accent">
+                {syncProgress.status === "queued"
+                  ? "Getting things ready"
+                  : syncProgress.status === "running"
+                  ? "Library sync"
+                  : syncProgress.status === "completed"
+                  ? "Sync complete"
+                  : "Sync needs attention"}
               </span>
-              <strong id="sync-progress-heading">{syncProgress.scope === "all" ? "Refreshing your library" : "Refreshing a video"}</strong>
+              <strong id="sync-progress-heading">
+                {syncProgress.scope === "all" ? "Refreshing your library" : "Refreshing stream segments"}
+              </strong>
             </div>
             <span className="sync-progress__value">{syncProgress.progress}%</span>
             {!syncBlocking && (
-              <button type="button" className="sync-progress__dismiss" aria-label="Dismiss sync status" onClick={() => setSyncProgress(null)}>
-                ×
+              <button
+                type="button"
+                className="sync-progress__dismiss"
+                aria-label="Dismiss sync status"
+                onClick={() => setSyncProgress(null)}
+              >
+                <CloseIcon size={16} />
               </button>
             )}
           </div>
@@ -666,7 +839,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             <span id="sync-progress-message">{syncProgress.message}</span>
             {syncProgress.total > 0 && (
               <span className="sync-progress__count">
-                {syncProgress.completed}/{syncProgress.total} videos{syncProgress.failed ? ` · ${syncProgress.failed} failed` : ""}
+                {syncProgress.completed}/{syncProgress.total} videos
+                {syncProgress.failed ? ` · ${syncProgress.failed} failed` : ""}
               </span>
             )}
           </div>

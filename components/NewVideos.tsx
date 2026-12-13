@@ -2,12 +2,17 @@
 
 import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { withToken, type StreamItem } from "../lib/api";
+import { formatDuration, type Durations } from "../lib/durations";
 import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
+import type { Watched } from "../lib/watched";
 import { FilmIcon } from "./Brand";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, EyeIcon, PlayIcon } from "./Icons";
 
 interface Props {
   items: StreamItem[];
   token: string;
+  durations?: Durations;
+  watched?: Watched;
   loading?: boolean;
   onPlay: (item: StreamItem) => void;
 }
@@ -22,18 +27,27 @@ function formatAddedDate(value?: string): string {
 function NewVideoCard({
   item,
   token,
+  duration,
+  isWatched,
   onPlay,
 }: {
   item: StreamItem;
   token: string;
+  duration?: number;
+  isWatched: boolean;
   onPlay: (item: StreamItem) => void;
 }) {
+  const [imgFailed, setImgFailed] = useState(false);
   const [frames, setFrames] = useState<FrameSet | null>(null);
   const [previewing, setPreviewing] = useState(false);
   const [previewMessage, setPreviewMessage] = useState("");
   const [frameIndex, setFrameIndex] = useState(0);
   const previewRequest = useRef(0);
   const title = item.title || `Stream ${item.id}`;
+  const formattedDuration = formatDuration(duration);
+  const formattedDate = formatAddedDate(item.created_at);
+
+  useEffect(() => setImgFailed(false), [item.thumb]);
 
   useEffect(() => {
     if (!previewing || !frames || frames.frames.length < 2) return;
@@ -48,7 +62,7 @@ function NewVideoCard({
     if (request !== previewRequest.current) return;
     if (!cached?.frames.length) {
       setPreviewing(false);
-      setPreviewMessage("Play once to create a preview.");
+      setPreviewMessage("Play once to enable scene preview.");
       return;
     }
     setFrames(cached);
@@ -70,55 +84,79 @@ function NewVideoCard({
     if (event.pointerType === "mouse") hidePreview();
   }
 
+  const src = item.thumb && !imgFailed ? withToken(item.thumb, token) : null;
+
   return (
-    <article className="new-video" role="listitem" onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <article className="rail-card" role="listitem" onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
       <button
         type="button"
-        className="new-video__select"
+        className="rail-card__select"
         aria-label={`Play ${title}`}
         onClick={() => onPlay(item)}
         onFocus={() => void showPreview()}
         onBlur={hidePreview}
       >
-        <span className="new-video__poster">
-          {item.thumb ? (
+        <span className="media-stage">
+          {src ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img src={withToken(item.thumb, token)} alt="" loading="lazy" decoding="async" />
+            <img
+              className="media-stage__img"
+              src={src}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onError={() => setImgFailed(true)}
+            />
           ) : (
-            <span className="new-video__placeholder"><FilmIcon size={28} /></span>
+            <span className="media-stage__placeholder">
+              <FilmIcon size={28} />
+            </span>
           )}
           {previewing && frames?.frames.length ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img className="new-video__frame" src={frames.frames[frameIndex]} alt="" />
+            <img className="media-stage__frame" src={frames.frames[frameIndex]} alt="" />
           ) : null}
-          <span className="new-video__badges">
-            {item.resolution && <span className="new-video__badge">{item.resolution}</span>}
-            {item.label && <span className="new-video__badge new-video__badge--accent">{item.label}</span>}
+          <span className="media-stage__badges">
+            {item.label && <span className="pill-badge pill-badge--accent">{item.label}</span>}
+            {item.resolution && <span className="pill-badge">{item.resolution}</span>}
           </span>
-          <span className="new-video__play" aria-hidden="true">▶</span>
-          <span className="new-video__info">
-            <span className="new-video__title">{title}</span>
-            {formatAddedDate(item.created_at) && (
-              <span className="new-video__date">{formatAddedDate(item.created_at)}</span>
-            )}
+          {formattedDuration && <span className="duration duration--overlay">{formattedDuration}</span>}
+          <span className="media-stage__play" aria-hidden="true">
+            <PlayIcon size={20} />
+          </span>
+          {isWatched && <span className="media-stage__watched-bar" aria-hidden="true" />}
+        </span>
+
+        <span className="rail-card__body">
+          <span className="rail-card__title">{title}</span>
+          <span className="rail-card__meta">
+            {formattedDate || "Recently added"}
+            {isWatched ? " · Watched" : ""}
           </span>
         </span>
       </button>
+
       <button
         type="button"
-        className="new-video__preview"
+        className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
         aria-label={`${previewing ? "Stop" : "Show"} preview for ${title}`}
         aria-pressed={previewing}
         onClick={() => (previewing ? hidePreview() : void showPreview())}
       >
-        {previewing ? "Stop" : "Preview"}
+        {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
+        <span>{previewing ? "Stop" : "Preview"}</span>
       </button>
-      {previewMessage && <span className="new-video__preview-note" role="status">{previewMessage}</span>}
+
+      {previewMessage && (
+        <span className="card-toast" role="status">
+          {previewMessage}
+        </span>
+      )}
     </article>
   );
 }
 
-export default function NewVideos({ items, token, loading = false, onPlay }: Props) {
+export default function NewVideos({ items, token, durations = {}, watched = {}, loading = false, onPlay }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const latest = useMemo(
     () =>
@@ -134,19 +172,19 @@ export default function NewVideos({ items, token, loading = false, onPlay }: Pro
 
   if (loading) {
     return (
-      <section className="new-videos new-videos--loading" aria-labelledby="new-videos-title" aria-busy="true">
-        <div className="new-videos__head">
+      <section className="rail-section rail-section--loading" id="recent" aria-labelledby="new-videos-title" aria-busy="true">
+        <div className="section-head">
           <div>
-            <p className="new-videos__eyebrow">Getting your library ready</p>
-            <h2 className="new-videos__title" id="new-videos-title">New videos</h2>
+            <p className="eyebrow eyebrow--accent">Just added</p>
+            <h2 className="section-title" id="new-videos-title">Recently Added</h2>
           </div>
         </div>
-        <div className="new-videos__track" role="list" aria-label="Loading new videos">
+        <div className="rail-track" role="list" aria-label="Loading recently added videos">
           {Array.from({ length: 5 }, (_, index) => (
-            <div key={index} className="new-video-skeleton" role="listitem">
-              <span className="new-video-skeleton__poster" />
-              <span className="new-video-skeleton__line" />
-              <span className="new-video-skeleton__line new-video-skeleton__line--short" />
+            <div key={index} className="rail-skeleton" role="listitem">
+              <span className="skeleton-box rail-skeleton__poster" />
+              <span className="skeleton-box rail-skeleton__line" />
+              <span className="skeleton-box rail-skeleton__line rail-skeleton__line--short" />
             </div>
           ))}
         </div>
@@ -157,27 +195,41 @@ export default function NewVideos({ items, token, loading = false, onPlay }: Pro
   if (latest.length === 0) return null;
 
   const scroll = (direction: -1 | 1) => {
-    trackRef.current?.scrollBy({ left: direction * trackRef.current.clientWidth * 0.8, behavior: "smooth" });
+    trackRef.current?.scrollBy({ left: direction * trackRef.current.clientWidth * 0.78, behavior: "smooth" });
   };
 
   return (
-    <section className="new-videos" aria-labelledby="new-videos-title">
-      <div className="new-videos__head">
+    <section className="rail-section" id="recent" aria-labelledby="new-videos-title">
+      <div className="section-head">
         <div>
-          <p className="new-videos__eyebrow">Recently added</p>
-          <h2 className="new-videos__title" id="new-videos-title">New videos</h2>
+          <p className="eyebrow eyebrow--accent">Fresh arrivals</p>
+          <h2 className="section-title" id="new-videos-title">Recently Added</h2>
         </div>
         {latest.length > 2 && (
-          <div className="new-videos__controls">
-            <button type="button" aria-label="Scroll to previous new videos" onClick={() => scroll(-1)}>‹</button>
-            <button type="button" aria-label="Scroll to more new videos" onClick={() => scroll(1)}>›</button>
+          <div className="rail-controls">
+            <button type="button" className="icon-circle" aria-label="Scroll to previous new videos" onClick={() => scroll(-1)}>
+              <ChevronLeftIcon size={18} />
+            </button>
+            <button type="button" className="icon-circle" aria-label="Scroll to more new videos" onClick={() => scroll(1)}>
+              <ChevronRightIcon size={18} />
+            </button>
           </div>
         )}
       </div>
-      <div className="new-videos__track" ref={trackRef} role="list" aria-label="Recently added videos">
-        {latest.map((item) => (
-          <NewVideoCard key={String(item.id)} item={item} token={token} onPlay={onPlay} />
-        ))}
+      <div className="rail-track" ref={trackRef} role="list" aria-label="Recently added videos">
+        {latest.map((item) => {
+          const id = String(item.id);
+          return (
+            <NewVideoCard
+              key={id}
+              item={item}
+              token={token}
+              duration={item.duration ?? durations[id]}
+              isWatched={Boolean(watched[id])}
+              onPlay={onPlay}
+            />
+          );
+        })}
       </div>
     </section>
   );
