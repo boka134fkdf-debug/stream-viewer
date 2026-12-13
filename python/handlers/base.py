@@ -21,6 +21,12 @@ import requests
 log = logging.getLogger("stream_worker.handlers")
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
+# Desktop Safari 16 has no AV1 support, encouraging CDNs that negotiate by UA to serve H.264/HEVC
+# while still returning full desktop resolutions (1080p/4K).
+SAFARI_NO_AV1_USER_AGENT = (
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/16.6 Safari/605.1.15"
+)
 
 
 # --------------------------------------------------------------------------
@@ -55,7 +61,7 @@ def get_label(height: int) -> str:
 
 def is_av1_text(value: str) -> bool:
     """Return True when a CODECS attribute or URL clearly identifies an AV1 stream."""
-    return bool(re.search(r"(?:^|[,/._-])(av01|av1)(?:[.,/._-]|$)", value or "", re.I))
+    return bool(re.search(r"(?:^|[^a-z0-9])(av01|av1)(?:[^a-z0-9]|$)", value or "", re.I))
 
 
 def parse_master_playlist_entries(text: str) -> list[dict]:
@@ -124,6 +130,7 @@ def fetch_child_info(
         "label": get_label(height),
         "child_url": child_url,
         "reachable": reachable,
+        "master_url": master_url,
     }
 
 
@@ -142,9 +149,9 @@ class BaseDomainHandler(ABC):
 
     # ---- hooks subclasses can override ----------------------------------
 
-    def make_session(self, page_url: str) -> requests.Session:
+    def make_session(self, page_url: str, user_agent: str | None = None) -> requests.Session:
         session = requests.Session()
-        session.headers.update({"User-Agent": USER_AGENT, "Referer": page_url})
+        session.headers.update({"User-Agent": user_agent or USER_AGENT, "Referer": page_url})
         return session
 
     @abstractmethod
@@ -164,47 +171,73 @@ class BaseDomainHandler(ABC):
         response.raise_for_status()
         return response.text
 
-    def scrape_variants(self, page_url: str) -> list[dict]:
+    def _variants_from_master(self, session: requests.Session, master_url: str) -> list[dict]:
+        log.info("[%s] master playlist: %s", self.name, master_url)
+        master_response = session.get(master_url, timeout=20)
+        master_response.raise_for_status()
+
+        entries = parse_master_playlist_entries(master_response.text)
+        if not entries:
+            return []
+
+        with ThreadPoolExecutor(max_workers=6) as executor:
+            futures = [
+                executor.submit(
+                    fetch_child_info,
+                    session,
+                    entry["resolution"],
+                    entry["uri"],
+                    master_url,
+                    entry["bandwidth"],
+                    entry["codecs"],
+                )
+                for entry in entries
+            ]
+            variants = [f.result() for f in futures]
+
+        variants.sort(key=lambda s: (int(s["resolution"].split("x")[0]), s.get("bandwidth", 0)))
+        return variants
+
+    def scrape_variants(self, page_url: str, user_agent: str | None = None, merge_all: bool = False) -> list[dict]:
         """Blocking (requests + thread pool) - run via asyncio.to_thread.
-        Returns [] if no master playlist / variants were found."""
-        session = self.make_session(page_url)
+        Returns [] if no master playlist / variants were found.
+
+        When `merge_all=True`, collects variants across all candidate master playlists
+        (deduplicated by child_url) so callers can inspect H.264 + HEVC + AV1 together.
+        """
+        session = self.make_session(page_url, user_agent=user_agent)
 
         master_urls = self.find_master_urls(session, page_url)
         if not master_urls:
             return []
 
+        collected: list[dict] = []
+        seen_children: set[str] = set()
         last_exc: Exception | None = None
+
         for master_url in master_urls:
-            log.info("[%s] master playlist: %s", self.name, master_url)
             try:
-                master_response = session.get(master_url, timeout=20)
-                master_response.raise_for_status()
+                variants = self._variants_from_master(session, master_url)
             except requests.RequestException as exc:
                 last_exc = exc
                 log.debug("[%s] master playlist fetch failed (%s): %s", self.name, master_url, exc)
                 continue
 
-            entries = parse_master_playlist_entries(master_response.text)
-            if not entries:
+            if not variants:
                 continue
 
-            with ThreadPoolExecutor(max_workers=6) as executor:
-                futures = [
-                    executor.submit(
-                        fetch_child_info,
-                        session,
-                        entry["resolution"],
-                        entry["uri"],
-                        master_url,
-                        entry["bandwidth"],
-                        entry["codecs"],
-                    )
-                    for entry in entries
-                ]
-                variants = [f.result() for f in futures]
+            if not merge_all:
+                return variants
 
-            variants.sort(key=lambda s: (int(s["resolution"].split("x")[0]), s.get("bandwidth", 0)))
-            return variants
+            for v in variants:
+                key = v.get("child_url") or ""
+                if key and key not in seen_children:
+                    seen_children.add(key)
+                    collected.append(v)
+
+        if collected:
+            collected.sort(key=lambda s: (int(s["resolution"].split("x")[0]), s.get("bandwidth", 0)))
+            return collected
 
         if last_exc is not None:
             raise last_exc
@@ -220,7 +253,9 @@ class BaseDomainHandler(ABC):
         if avoid_av1:
             non_av1 = [
                 v for v in variants
-                if not is_av1_text(v.get("codecs", "")) and not is_av1_text(v.get("child_url", ""))
+                if not is_av1_text(v.get("codecs", ""))
+                and not is_av1_text(v.get("child_url", ""))
+                and not is_av1_text(v.get("master_url", ""))
             ]
             if non_av1:
                 pool = non_av1

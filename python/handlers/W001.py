@@ -1,7 +1,8 @@
 """KhmerVideo / W001: prefers H.264 HLS master playlists (iOS Safari compatible)
-before falling back to AV1 or the first <link rel="preload"> playlist."""
+by parsing inline player JSON (window.initials) and <link rel="preload"> tags."""
 from __future__ import annotations
 
+import json
 import re
 from urllib.parse import urljoin
 
@@ -10,10 +11,7 @@ from bs4 import BeautifulSoup
 
 from .base import BaseDomainHandler, is_av1_text
 
-# Matches JSON blocks like: "h264":{"url":"https:\/\/...m3u8","fallback":"https:\/\/...m3u8"}
-_HLS_H264_BLOCK_RE = re.compile(r'"h264"\s*:\s*\{([^}]{1,2000})\}', re.I)
-_HLS_H265_BLOCK_RE = re.compile(r'"h265"\s*:\s*\{([^}]{1,2000})\}', re.I)
-_JSON_URL_RE = re.compile(r'"(?:url|fallback)"\s*:\s*"([^"]+\.m3u8[^"]*)"', re.I)
+_INITIALS_RE = re.compile(r"window\.initials\s*=\s*", re.I)
 _ANY_M3U8_RE = re.compile(r'https?:\\?/\\?/[^"\'<>\s]+\.m3u8[^"\'<>\s]*', re.I)
 
 
@@ -22,28 +20,88 @@ def _unescape_url(raw: str, page_url: str) -> str:
     return urljoin(page_url, cleaned)
 
 
+def _collect_m3u8_strings(node: object, out: list[str]) -> None:
+    if isinstance(node, str):
+        if ".m3u8" in node.lower():
+            out.append(node)
+    elif isinstance(node, dict):
+        # Prefer primary url/fallback keys first for stable ordering.
+        for key in ("url", "fallback"):
+            val = node.get(key)
+            if isinstance(val, str) and ".m3u8" in val.lower():
+                out.append(val)
+        for key, val in node.items():
+            if key in ("url", "fallback") and isinstance(val, str):
+                continue
+            _collect_m3u8_strings(val, out)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_m3u8_strings(item, out)
+
+
+def _walk_hls_sources(node: object, buckets: dict[str, list[str]]) -> None:
+    """Recursively locate `hls` objects inside window.initials JSON and bucket URLs by codec key."""
+    if isinstance(node, dict):
+        hls = node.get("hls")
+        if isinstance(hls, dict):
+            for codec_key, val in hls.items():
+                k = str(codec_key).lower()
+                found: list[str] = []
+                _collect_m3u8_strings(val, found)
+                if not found:
+                    continue
+                if "h264" in k or "avc" in k:
+                    buckets["h264"].extend(found)
+                elif "h265" in k or "hevc" in k:
+                    buckets["h265"].extend(found)
+                elif "av1" in k or "av01" in k:
+                    buckets["av1"].extend(found)
+                else:
+                    buckets["other"].extend(found)
+        for val in node.values():
+            if isinstance(val, (dict, list)):
+                _walk_hls_sources(val, buckets)
+    elif isinstance(node, list):
+        for item in node:
+            if isinstance(item, (dict, list)):
+                _walk_hls_sources(item, buckets)
+
+
+def _parse_initials_json(html: str) -> dict | None:
+    decoder = json.JSONDecoder()
+    for match in _INITIALS_RE.finditer(html):
+        start = html.find("{", match.end())
+        if start == -1:
+            continue
+        try:
+            obj, _ = decoder.raw_decode(html, start)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            continue
+    return None
+
+
 def extract_master_urls_from_html(html: str, page_url: str) -> list[str]:
     """Return candidate master .m3u8 URLs ranked for universal compatibility:
-    1. Explicit H.264 HLS URLs from inline player JSON (plays on iOS, Android, Windows)
-    2. Non-AV1 <link rel="preload"> .m3u8 URLs
-    3. Explicit H.265/HEVC HLS URLs from inline JSON
-    4. Any other non-AV1 .m3u8 URLs in the HTML
-    5. First <link rel="preload"> (including AV1) as final fallback
+    1. Explicit H.264/AVC HLS URLs from window.initials JSON (plays on iOS, Android, Windows)
+    2. Explicit H.265/HEVC HLS URLs from window.initials JSON
+    3. Non-AV1 <link rel="preload"> .m3u8 URLs
+    4. Other non-AV1 HLS URLs from window.initials / HTML
+    5. AV1 / remaining <link rel="preload"> URLs as final fallback
     """
-    h264_urls: list[str] = []
-    h265_urls: list[str] = []
+    buckets: dict[str, list[str]] = {"h264": [], "h265": [], "other": [], "av1": []}
+    initials = _parse_initials_json(html)
+    if initials:
+        _walk_hls_sources(initials, buckets)
+
+    h264_urls = [_unescape_url(u, page_url) for u in buckets["h264"]]
+    h265_urls = [_unescape_url(u, page_url) for u in buckets["h265"]]
+    json_other = [_unescape_url(u, page_url) for u in buckets["other"] if not is_av1_text(u)]
+    json_av1 = [_unescape_url(u, page_url) for u in buckets["av1"]]
+
     preload_non_av1: list[str] = []
     preload_fallback: list[str] = []
-    other_non_av1: list[str] = []
-
-    for block in _HLS_H264_BLOCK_RE.findall(html):
-        for raw in _JSON_URL_RE.findall(block):
-            h264_urls.append(_unescape_url(raw, page_url))
-
-    for block in _HLS_H265_BLOCK_RE.findall(html):
-        for raw in _JSON_URL_RE.findall(block):
-            h265_urls.append(_unescape_url(raw, page_url))
-
     soup = BeautifulSoup(html, "html.parser")
     for tag in soup.find_all("link", rel="preload"):
         href = tag.get("href")
@@ -55,12 +113,16 @@ def extract_master_urls_from_html(html: str, page_url: str) -> list[str]:
         else:
             preload_fallback.append(resolved)
 
+    html_non_av1: list[str] = []
+    html_av1: list[str] = []
     for raw in _ANY_M3U8_RE.findall(html):
         resolved = _unescape_url(raw, page_url)
-        if not is_av1_text(resolved):
-            other_non_av1.append(resolved)
+        if is_av1_text(resolved):
+            html_av1.append(resolved)
+        else:
+            html_non_av1.append(resolved)
 
-    ordered = h264_urls + preload_non_av1 + h265_urls + other_non_av1 + preload_fallback
+    ordered = h264_urls + h265_urls + preload_non_av1 + json_other + html_non_av1 + preload_fallback + json_av1 + html_av1
     deduped: list[str] = []
     seen: set[str] = set()
     for url in ordered:

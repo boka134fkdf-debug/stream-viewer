@@ -150,8 +150,8 @@ class IosH264SelectionTests(unittest.TestCase):
           <link rel="preload" href="https://cdn.example/video/av1/_TPL_.h264.av1.m3u8" as="fetch" />
           <script>
             window.initials = {"xplayerSettings":{"sources":{"hls":{
-              "av1":{"url":"https:\\/\\/cdn.example\\/video\\/av1\\/master.m3u8"},
-              "h264":{"url":"https:\\/\\/cdn.example\\/video\\/h264\\/master.m3u8","fallback":"https:\\/\\/cdn2.example\\/video\\/h264\\/master.m3u8"}
+              "av1":{"meta":{"codec":"av01"},"url":"https:\\/\\/cdn.example\\/video\\/av1\\/master.m3u8"},
+              "h264":{"meta":{"nested":{"ok":true}},"url":"https:\\/\\/cdn.example\\/video\\/h264\\/master.m3u8","fallback":"https:\\/\\/cdn2.example\\/video\\/h264\\/master.m3u8"}
             }}}};
           </script>
         </head></html>

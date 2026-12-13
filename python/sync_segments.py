@@ -44,6 +44,7 @@ from urllib.parse import urljoin
 import httpx
 
 from handlers import get_handler
+from handlers.base import SAFARI_NO_AV1_USER_AGENT
 from security import decrypt_url, encrypt_url  # encrypt_url must be the inverse of decrypt_url
 
 API_BASE_URL = os.environ.get(
@@ -338,33 +339,67 @@ async def pick_playable(
     segments: list[str],
     page_url: str,
     avoid_av1: bool,
+    handler=None,
+    label: str = "",
 ) -> tuple[str, list[str], str]:
     """
     If the chosen variant is AV1, look for another variant (closest resolution first)
-    that is not. Returns (playlist_url, segments, codec). Falls back to the original.
+    that is not. If all variants from the first master playlist are AV1, also probe
+    remaining candidate master playlists and a desktop Safari 16 UA (no AV1 support)
+    to coax H.264/HEVC from UA-negotiating CDNs. Returns (playlist_url, segments, codec).
     """
     codec = await sniff_codec(client, segments[0], page_url)
     if codec != "av1" or not avoid_av1:
         return playlist_url, segments, codec
 
     want = _variant_height(chosen)
-    others = [
-        v for v in variants
-        if v.get("child_url")
-        and v["child_url"] != chosen["child_url"]
-        and "av01" not in str(v.get("codecs") or "").lower()
-    ]
-    others.sort(key=lambda v: (abs(_variant_height(v) - want), -(v.get("bandwidth") or 0)))
-    for v in others:
-        try:
-            alt_url, alt_segments = await collect_segments(client, v["child_url"], page_url)
-        except Exception:  # noqa: BLE001
-            continue
-        alt_codec = await sniff_codec(client, alt_segments[0], page_url)
-        if alt_codec != "av1":
-            print(f"       AV1 variant replaced by {alt_codec} ({v.get('resolution') or _variant_height(v)})")
-            return alt_url, alt_segments, alt_codec
-    print("       WARNING: only AV1 is available for this stream (will not play on older iPhones)")
+    tried_urls: set[str] = {chosen.get("child_url") or "", playlist_url}
+
+    async def _try_pool(pool: list[dict]) -> tuple[str, list[str], str] | None:
+        candidates = [
+            v for v in pool
+            if v.get("child_url")
+            and v["child_url"] not in tried_urls
+            and "av01" not in str(v.get("codecs") or "").lower()
+        ]
+        candidates.sort(key=lambda v: (abs(_variant_height(v) - want), -(v.get("bandwidth") or 0)))
+        for v in candidates:
+            tried_urls.add(v["child_url"])
+            try:
+                alt_url, alt_segments = await collect_segments(client, v["child_url"], page_url)
+            except Exception:  # noqa: BLE001
+                continue
+            alt_codec = await sniff_codec(client, alt_segments[0], page_url)
+            if alt_codec != "av1":
+                print(f"       AV1 variant replaced by {alt_codec} ({v.get('resolution') or _variant_height(v)})")
+                return alt_url, alt_segments, alt_codec
+        return None
+
+    found = await _try_pool(variants)
+    if found:
+        return found
+
+    # Second chance: inspect ALL candidate master playlists on the page + re-fetch with Safari 16 UA.
+    extra_masters_checked = 0
+    if handler is not None:
+        for ua in (None, SAFARI_NO_AV1_USER_AGENT):
+            try:
+                extra_variants = await asyncio.to_thread(
+                    handler.scrape_variants, page_url, ua, True
+                )
+            except TypeError:
+                continue
+            except Exception:  # noqa: BLE001
+                continue
+            extra_masters_checked += len({v.get("master_url") for v in extra_variants if v.get("master_url")})
+            found = await _try_pool(extra_variants)
+            if found:
+                return found
+
+    print(
+        f"       WARNING: only AV1 is available for this stream "
+        f"(checked {len(tried_urls)} variant(s), {extra_masters_checked} master(s); will not play on older iPhones)"
+    )
     return playlist_url, segments, codec
 
 
@@ -494,7 +529,7 @@ async def sync_one(
 
             playlist_url, segments = await collect_segments(client, variant["child_url"], page_url)
             playlist_url, segments, codec = await pick_playable(
-                client, variants, variant, playlist_url, segments, page_url, avoid_av1
+                client, variants, variant, playlist_url, segments, page_url, avoid_av1, handler=handler, label=label
             )
 
             duration = await fetch_duration(client, playlist_url, page_url)
