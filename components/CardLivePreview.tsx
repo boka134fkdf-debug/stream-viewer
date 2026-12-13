@@ -2,19 +2,10 @@
 
 import { useEffect, useRef, useState } from "react";
 import type Hls from "hls.js";
-import { API_BASE, apiFetch, proxyPath, withToken, type StreamItem } from "../lib/api";
+import { API_BASE, type StreamItem } from "../lib/api";
 import { isAppleMobile } from "../lib/device";
 import { loadHls } from "../lib/hls";
 import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
-
-type ResolvedPreview = {
-  child_url: string;
-  page_url: string;
-  at: number;
-};
-
-const RESOLVE_TTL_MS = 5 * 60_000;
-const resolvedCache = new Map<string, ResolvedPreview>();
 
 // Global coordinator: ensures only one card streams a live preview at a time.
 let activePreviewId: string | null = null;
@@ -37,34 +28,7 @@ export function subscribeCardPreview(listener: (activeId: string | null) => void
   return () => previewListeners.delete(listener);
 }
 
-async function resolvePreviewUrl(id: string, token: string): Promise<ResolvedPreview | null> {
-  const hit = resolvedCache.get(id);
-  if (hit && Date.now() - hit.at < RESOLVE_TTL_MS) return hit;
-
-  const res = await apiFetch(token, `/api/streams/${encodeURIComponent(id)}/resolve`, { method: "POST" });
-  if (!res.ok) return null;
-  const data = await res.json().catch(() => null);
-  if (!data?.child_url) return null;
-  const entry: ResolvedPreview = {
-    child_url: String(data.child_url),
-    page_url: String(data.page_url ?? ""),
-    at: Date.now(),
-  };
-  resolvedCache.set(id, entry);
-  return entry;
-}
-
-function formatClock(sec: number): string {
-  if (!Number.isFinite(sec) || sec < 0) return "0:00";
-  const s = Math.floor(sec);
-  const m = Math.floor(s / 60);
-  const rem = String(s % 60).padStart(2, "0");
-  return `${m}:${rem}`;
-}
-
-// Highlight scene checkpoints through the video (avoids slow intros & end credits).
-const SCENE_STOPS = [0.28, 0.54, 0.76];
-const SCENE_DWELL_MS = 4200;
+const PREVIEW_TIMEOUT_MS = 7000;
 
 interface Props {
   item: StreamItem;
@@ -74,26 +38,26 @@ interface Props {
 }
 
 /**
- * Plays a muted, inline live video preview jumping straight to the best highlight scenes
- * (28% -> 54% -> 76% of the video). Falls back cleanly to cached scene frames if the device
- * cannot decode the live stream (e.g. AV1 on older iPhones).
+ * Plays a lightweight 3-scene looping highlight reel served by GET /api/streams/:id/preview.m3u8
+ * (28% -> 54% -> 76% of the video). Zero /resolve waterfall and zero currentTime seeking,
+ * so it starts fast on Windows/Android and works natively on iOS Safari for H.264/HEVC streams.
  */
-export default function CardLivePreview({ item, token, durationHint, onUnavailable }: Props) {
+export default function CardLivePreview({ item, token, onUnavailable }: Props) {
   const id = String(item.id);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [status, setStatus] = useState<"loading" | "playing" | "fallback">("loading");
-  const [sceneTime, setSceneTime] = useState<string>("");
   const [sceneIdx, setSceneIdx] = useState(0);
+  const [sceneProgress, setSceneProgress] = useState(0);
   const [fallbackFrames, setFallbackFrames] = useState<FrameSet | null>(null);
   const [frameIdx, setFrameIdx] = useState(0);
 
-  // Cycle cached frames immediately if available (acts as instant visual while live video buffers, or fallback).
+  // Read any cached scene frames immediately (used if live video falls back on AV1-only iOS streams).
   useEffect(() => {
     let alive = true;
     void readCachedFrames(id).then((cached) => {
       if (alive && cached?.frames.length) {
         setFallbackFrames(cached);
-        setFrameIdx(Math.floor(cached.frames.length * 0.3));
+        setFrameIdx(Math.floor(cached.frames.length * 0.28));
       }
     });
     return () => {
@@ -112,90 +76,75 @@ export default function CardLivePreview({ item, token, durationHint, onUnavailab
   useEffect(() => {
     let cancelled = false;
     let hls: Hls | null = null;
-    let hopTimer: ReturnType<typeof setInterval> | null = null;
+    let ready = false;
     const video = videoRef.current;
     if (!video) return;
 
+    const previewBase = `${API_BASE}/api/streams/${encodeURIComponent(id)}/preview.m3u8`;
+
     const triggerFallback = (reason: string) => {
-      if (cancelled) return;
-      if (hopTimer) clearInterval(hopTimer);
+      if (cancelled || ready) return;
+      clearTimeout(watchdog);
       hls?.destroy();
       hls = null;
       setStatus("fallback");
       onUnavailable?.(reason);
     };
 
-    const startSceneHopper = (v: HTMLVideoElement) => {
-      const dur = Number.isFinite(v.duration) && v.duration > 15 ? v.duration : durationHint || 0;
-      if (dur <= 15) return;
+    const watchdog = setTimeout(() => {
+      if (!ready) {
+        triggerFallback(
+          isAppleMobile()
+            ? "Preview unavailable on iOS (stream may be AV1)."
+            : "Preview timed out."
+        );
+      }
+    }, PREVIEW_TIMEOUT_MS);
 
-      let stopIndex = 0;
-      const jumpTo = (idx: number) => {
-        const target = Math.max(2, Math.min(dur - 4, Math.floor(dur * SCENE_STOPS[idx])));
-        setSceneIdx(idx);
-        setSceneTime(formatClock(target));
-        try {
-          if (Math.abs((v.currentTime || 0) - target) > 3) {
-            v.currentTime = target;
-          }
-        } catch {}
-      };
-
-      jumpTo(0);
-      hopTimer = setInterval(() => {
-        if (cancelled || !v || v.paused) return;
-        stopIndex = (stopIndex + 1) % SCENE_STOPS.length;
-        jumpTo(stopIndex);
-      }, SCENE_DWELL_MS);
-    };
-
-    const onPlaying = () => {
-      if (cancelled) return;
+    const markReady = () => {
+      if (cancelled || ready) return;
+      ready = true;
+      clearTimeout(watchdog);
       setStatus("playing");
-      if (!hopTimer) startSceneHopper(video);
     };
 
     const onTimeUpdate = () => {
       if (cancelled) return;
-      if (video.currentTime > 0) setSceneTime(formatClock(video.currentTime));
+      if (video.currentTime > 0.05) markReady();
+      const dur = video.duration;
+      if (Number.isFinite(dur) && dur > 0) {
+        const frac = Math.min(0.999, Math.max(0, video.currentTime / dur));
+        const idx = Math.min(2, Math.floor(frac * 3));
+        setSceneIdx(idx);
+        setSceneProgress((frac * 3) - idx);
+      }
     };
 
-    video.addEventListener("playing", onPlaying);
+    // Ensure strict iOS Safari muted inline autoplay attributes are present in DOM before setting src.
+    video.muted = true;
+    video.defaultMuted = true;
+    video.playsInline = true;
+    video.loop = true;
+    video.setAttribute("muted", "");
+    video.setAttribute("playsinline", "");
+    video.setAttribute("webkit-playsinline", "");
+
+    video.addEventListener("playing", markReady);
     video.addEventListener("timeupdate", onTimeUpdate);
 
     void (async () => {
       try {
-        const resolved = await resolvePreviewUrl(id, token);
-        if (cancelled) return;
-        if (!resolved) {
-          triggerFallback("Preview unavailable.");
-          return;
-        }
-
-        const proxied = API_BASE + proxyPath(resolved.child_url, resolved.page_url);
-        const startSec = durationHint && durationHint > 20 ? Math.floor(durationHint * SCENE_STOPS[0]) : -1;
         const nativeOk = Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
 
+        // iOS / iPadOS: feed the 3-scene highlight reel directly to Apple's native HLS player.
         if (isAppleMobile() && nativeOk) {
-          video.muted = true;
-          video.defaultMuted = true;
           video.disableRemotePlayback = false;
-          const onMeta = () => {
-            if (cancelled) return;
-            const dur = Number.isFinite(video.duration) ? video.duration : durationHint || 0;
-            if (dur > 15) {
-              const target = Math.floor(dur * SCENE_STOPS[0]);
-              setSceneTime(formatClock(target));
-              try {
-                video.currentTime = target;
-              } catch {}
-            }
-          };
-          video.addEventListener("loadedmetadata", onMeta, { once: true });
-          video.onerror = () => triggerFallback("Live preview unsupported on this device.");
-          video.src = `${proxied}&t=${encodeURIComponent(token)}`;
+          video.onerror = () => triggerFallback("Preview unsupported on this iPhone (AV1).");
+          video.src = `${previewBase}?t=${encodeURIComponent(token)}`;
           video.load();
-          void video.play().catch(() => triggerFallback("Tap to watch full video."));
+          void video.play().catch(() => {
+            if (!cancelled && !ready) triggerFallback("Tap card to open full video.");
+          });
           return;
         }
 
@@ -206,11 +155,9 @@ export default function CardLivePreview({ item, token, durationHint, onUnavailab
           hls = new HlsCtor({
             enableWorker: true,
             lowLatencyMode: false,
-            startPosition: startSec,
             startFragPrefetch: true,
-            capLevelToPlayerSize: true,
-            maxBufferLength: 6,
-            maxMaxBufferLength: 10,
+            maxBufferLength: 16,
+            maxMaxBufferLength: 24,
             backBufferLength: 0,
             manifestLoadingMaxRetry: 1,
             levelLoadingMaxRetry: 1,
@@ -223,16 +170,15 @@ export default function CardLivePreview({ item, token, durationHint, onUnavailab
             void video.play().catch(() => {});
           });
           hls.on(HlsCtor.Events.ERROR, (_evt, data) => {
-            if (data.fatal) triggerFallback("Live preview unavailable.");
+            if (data.fatal) triggerFallback("Preview unavailable.");
           });
-          hls.loadSource(proxied);
+          hls.loadSource(previewBase);
           hls.attachMedia(video);
         } else if (nativeOk) {
-          video.muted = true;
-          video.onerror = () => triggerFallback("Live preview unavailable.");
-          video.src = `${proxied}&t=${encodeURIComponent(token)}`;
+          video.onerror = () => triggerFallback("Preview unavailable.");
+          video.src = `${previewBase}?t=${encodeURIComponent(token)}`;
           video.load();
-          void video.play().catch(() => triggerFallback("Live preview unavailable."));
+          void video.play().catch(() => triggerFallback("Preview unavailable."));
         } else {
           triggerFallback("Live preview unsupported.");
         }
@@ -243,8 +189,8 @@ export default function CardLivePreview({ item, token, durationHint, onUnavailab
 
     return () => {
       cancelled = true;
-      if (hopTimer) clearInterval(hopTimer);
-      video.removeEventListener("playing", onPlaying);
+      clearTimeout(watchdog);
+      video.removeEventListener("playing", markReady);
       video.removeEventListener("timeupdate", onTimeUpdate);
       video.onerror = null;
       hls?.destroy();
@@ -252,14 +198,16 @@ export default function CardLivePreview({ item, token, durationHint, onUnavailab
       video.removeAttribute("src");
       video.load();
     };
-  }, [id, token, durationHint, onUnavailable]);
+  }, [id, token, onUnavailable]);
+
+  const showFallbackSlideshow = status === "fallback" && Boolean(fallbackFrames?.frames.length);
 
   return (
     <span className="live-preview" aria-hidden="true">
-      {fallbackFrames?.frames.length && status !== "playing" ? (
+      {showFallbackSlideshow && (
         // eslint-disable-next-line @next/next/no-img-element
-        <img className="live-preview__frame" src={fallbackFrames.frames[frameIdx]} alt="" />
-      ) : null}
+        <img className="live-preview__frame" src={fallbackFrames!.frames[frameIdx]} alt="" />
+      )}
 
       <video
         ref={videoRef}
@@ -267,33 +215,35 @@ export default function CardLivePreview({ item, token, durationHint, onUnavailab
         muted
         playsInline
         autoPlay
+        loop
         preload="auto"
       />
 
-      <span className="live-preview__hud">
-        <span className="live-preview__pill">
-          <span className={"live-preview__dot" + (status === "loading" ? " live-preview__dot--loading" : "")} />
-          <span>
-            {status === "loading"
-              ? "Loading scene…"
-              : status === "playing"
-              ? `Scene ${sceneIdx + 1}/3${sceneTime ? ` · ${sceneTime}` : ""}`
-              : "Preview"}
+      {(status === "loading" || status === "playing" || showFallbackSlideshow) && (
+        <span className="live-preview__hud">
+          <span className="live-preview__pill">
+            <span className={"live-preview__dot" + (status === "loading" ? " live-preview__dot--loading" : "")} />
+            <span>
+              {status === "loading"
+                ? "Loading preview…"
+                : status === "playing"
+                ? `Scene ${sceneIdx + 1}/3`
+                : "Slideshow"}
+            </span>
           </span>
         </span>
-      </span>
+      )}
 
       {status === "playing" && (
         <span className="live-preview__scenes">
-          {SCENE_STOPS.map((_, i) => (
-            <span
-              key={i}
-              className={
-                "live-preview__seg" +
-                (i < sceneIdx ? " live-preview__seg--done" : i === sceneIdx ? " live-preview__seg--active" : "")
-              }
-            />
-          ))}
+          {[0, 1, 2].map((i) => {
+            const fill = i < sceneIdx ? 100 : i === sceneIdx ? Math.round(sceneProgress * 100) : 0;
+            return (
+              <span key={i} className="live-preview__seg">
+                <span className="live-preview__seg-fill" style={{ width: `${fill}%` }} />
+              </span>
+            );
+          })}
         </span>
       )}
     </span>

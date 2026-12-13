@@ -3,8 +3,8 @@
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type PointerEvent, type RefObject } from "react";
 import { claimCardPreview, releaseCardPreview, subscribeCardPreview } from "../components/CardLivePreview";
 
-const TOUCH_HOLD_MS = 350;
-const HOVER_INTENT_MS = 420;
+const TOUCH_HOLD_MS = 320;
+const HOVER_INTENT_MS = 260;
 const SCROLL_CANCEL_PX = 10;
 
 /**

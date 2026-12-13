@@ -33,6 +33,7 @@ interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
   frameRef: RefObject<HTMLElement | null>;
   frames: FrameSet | null;
+  poster?: string | null;
   title?: string;
   onNext?: () => void;
   theater?: boolean;
@@ -40,7 +41,7 @@ interface Props {
 }
 
 /** Custom cinema player controls with filmstrip scrub bar, keyboard shortcuts, volume, PiP, and theater mode. */
-export default function Controls({ videoRef, frameRef, frames, title, onNext, theater = false, onToggleTheater }: Props) {
+export default function Controls({ videoRef, frameRef, frames, poster, title, onNext, theater = false, onToggleTheater }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragging = useRef(false);
@@ -400,9 +401,9 @@ export default function Controls({ videoRef, frameRef, frames, title, onNext, th
 
           {shown !== null && total > 0 && (
             <div className="preview" style={{ left: previewLeft }}>
-              {frameAt(shown) && (
+              {(frameAt(shown) || poster) && (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={frameAt(shown)!} alt="" draggable={false} />
+                <img src={(frameAt(shown) || poster)!} alt="" draggable={false} />
               )}
               <span>{clock(shown * total)}</span>
             </div>

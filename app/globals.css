@@ -1819,14 +1819,15 @@ button:disabled {
   color: var(--on-accent);
 }
 
-/* Live inline card scene preview */
+/* Live inline card scene preview (transparent while loading so thumbnail stays crisp!) */
 .live-preview {
   position: absolute;
   inset: 0;
   z-index: 3;
   display: block;
-  background: #000000;
+  background: transparent;
   overflow: hidden;
+  pointer-events: none;
 }
 
 .live-preview__frame,
@@ -1840,7 +1841,7 @@ button:disabled {
 
 .live-preview__video {
   opacity: 0;
-  transition: opacity 240ms ease;
+  transition: opacity 280ms ease;
 }
 
 .live-preview__video--ready {
@@ -1906,27 +1907,12 @@ button:disabled {
   overflow: hidden;
 }
 
-.live-preview__seg--done {
+.live-preview__seg-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
   background: var(--accent);
-}
-
-.live-preview__seg--active {
-  position: relative;
-  background: rgba(255, 255, 255, 0.3);
-}
-
-.live-preview__seg--active::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: var(--accent);
-  transform-origin: left center;
-  animation: scene-fill 4.2s linear forwards;
-}
-
-@keyframes scene-fill {
-  from { transform: scaleX(0); }
-  to { transform: scaleX(1); }
+  transition: width 160ms linear;
 }
 
 .card-toast {
@@ -2650,7 +2636,8 @@ button:disabled {
   flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  flex: none;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .debug {
@@ -3884,6 +3871,32 @@ button:disabled {
 
   .player__info {
     padding: 16px;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .player__info-main {
+    flex: 0 0 auto;
+  }
+
+  .player__info-actions {
+    width: 100%;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior-x: contain;
+    touch-action: pan-x;
+    scrollbar-width: none;
+    padding: 2px 2px 4px;
+    margin: 0 -2px;
+  }
+
+  .player__info-actions::-webkit-scrollbar {
+    display: none;
+  }
+
+  .player__info-actions > * {
+    flex: none;
   }
 }
 

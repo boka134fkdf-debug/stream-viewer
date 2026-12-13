@@ -71,14 +71,186 @@ function rewriteM3u8(text: string, baseUrl: string, referer: string, queryToken:
     .join("\n");
 }
 
-async function fetchStreamItems(env: Env): Promise<any[]> {
-  const res = await fetch(`${env.STREAM_API_BASE_URL.replace(/\/$/, "")}/streams?page=1&page_size=100`, {
+const STREAM_CACHE_TTL_MS = 60_000;
+let streamsCache: { base: string; at: number; items: any[] } | null = null;
+
+function invalidateStreamsCache() {
+  streamsCache = null;
+}
+
+async function fetchStreamItems(env: Env, forceRefresh = false): Promise<any[]> {
+  const base = env.STREAM_API_BASE_URL.replace(/\/$/, "");
+  if (!forceRefresh && streamsCache && streamsCache.base === base && Date.now() - streamsCache.at < STREAM_CACHE_TTL_MS) {
+    return streamsCache.items;
+  }
+  const res = await fetch(`${base}/streams?page=1&page_size=100`, {
     headers: { "User-Agent": UA },
   });
   if (!res.ok) throw new Error(`Upstream list failed: ${res.status}`);
   const payload: any = await res.json();
-  if (Array.isArray(payload)) return payload;
-  return payload?.items ?? [];
+  const items = Array.isArray(payload) ? payload : payload?.items ?? [];
+  streamsCache = { base, at: Date.now(), items };
+  return items;
+}
+
+interface ParsedSegment {
+  extinf: string;
+  duration: number;
+  uri: string;
+  mapLine: string | null;
+  keyLine: string | null;
+  byteRange: string | null;
+}
+
+function rewriteTagUri(line: string, baseUrl: string, referer: string, queryToken: string | null): string {
+  const abs = (u: string) => new URL(u, baseUrl).toString();
+  return line.replace(/URI="([^"]+)"/g, (_m, uri) => `URI="${proxyUrl(abs(uri), referer, queryToken)}"`);
+}
+
+function pickMasterPreviewVariant(text: string, baseUrl: string): string | null {
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  const candidates: Array<{ url: string; bw: number; av1: boolean }> = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].startsWith("#EXT-X-STREAM-INF:")) continue;
+    const attrs = lines[i];
+    const next = lines.slice(i + 1).find((l) => l && !l.startsWith("#"));
+    if (!next) continue;
+    const bw = Number(/(?:^|[:,])BANDWIDTH=(\d+)/i.exec(attrs)?.[1] ?? 0);
+    const av1 = /av01|av1/i.test(`${attrs} ${next}`);
+    candidates.push({ url: new URL(next, baseUrl).toString(), bw, av1 });
+  }
+  if (candidates.length === 0) return null;
+  const nonAv1 = candidates.filter((c) => !c.av1);
+  const pool = nonAv1.length > 0 ? nonAv1 : candidates;
+  pool.sort((a, b) => (a.bw || 9e9) - (b.bw || 9e9));
+  return pool[0].url;
+}
+
+/**
+ * Build a tiny 3-scene (~12s) VOD HLS highlight reel from a full media playlist
+ * (segments at ~28%, ~54%, ~76% separated by #EXT-X-DISCONTINUITY).
+ * Eliminates seeking stalls on iOS and downloads only 3 segments instead of parsing 1000+.
+ */
+function buildPreviewM3u8(text: string, baseUrl: string, referer: string, queryToken: string | null): string | null {
+  const lines = text.split(/\r?\n/).map((l) => l.trim());
+  let version = "7";
+  let currentMap: string | null = null;
+  let currentKey: string | null = null;
+  let pendingExtinf: string | null = null;
+  let pendingDuration = 4;
+  let pendingByteRange: string | null = null;
+  const segments: ParsedSegment[] = [];
+
+  for (const line of lines) {
+    if (!line) continue;
+    if (line.startsWith("#EXT-X-VERSION:")) {
+      version = line.slice("#EXT-X-VERSION:".length).trim() || version;
+    } else if (line.startsWith("#EXT-X-MAP:")) {
+      currentMap = rewriteTagUri(line, baseUrl, referer, queryToken);
+    } else if (line.startsWith("#EXT-X-KEY:")) {
+      currentKey = rewriteTagUri(line, baseUrl, referer, queryToken);
+    } else if (line.startsWith("#EXTINF:")) {
+      pendingExtinf = line;
+      const d = parseFloat(line.slice("#EXTINF:".length));
+      pendingDuration = Number.isFinite(d) && d > 0 ? d : 4;
+    } else if (line.startsWith("#EXT-X-BYTERANGE:")) {
+      pendingByteRange = line;
+    } else if (!line.startsWith("#")) {
+      if (pendingExtinf) {
+        const absUri = new URL(line, baseUrl).toString();
+        segments.push({
+          extinf: pendingExtinf,
+          duration: pendingDuration,
+          uri: proxyUrl(absUri, referer, queryToken),
+          mapLine: currentMap,
+          keyLine: currentKey,
+          byteRange: pendingByteRange,
+        });
+      }
+      pendingExtinf = null;
+      pendingByteRange = null;
+    }
+  }
+
+  if (segments.length === 0) return null;
+
+  const stops = segments.length <= 3
+    ? segments.map((_, idx) => idx)
+    : Array.from(new Set([
+        Math.floor(segments.length * 0.28),
+        Math.floor(segments.length * 0.54),
+        Math.floor(segments.length * 0.76),
+      ])).map((i) => Math.min(segments.length - 1, Math.max(0, i)));
+
+  const chosen = stops.map((i) => segments[i]);
+  const targetDur = Math.max(2, Math.ceil(Math.max(...chosen.map((s) => s.duration))));
+
+  const out: string[] = [
+    "#EXTM3U",
+    `#EXT-X-VERSION:${version}`,
+    `#EXT-X-TARGETDURATION:${targetDur}`,
+    "#EXT-X-MEDIA-SEQUENCE:0",
+    "#EXT-X-PLAYLIST-TYPE:VOD",
+  ];
+
+  chosen.forEach((seg, idx) => {
+    if (idx > 0) out.push("#EXT-X-DISCONTINUITY");
+    if (seg.keyLine) out.push(seg.keyLine);
+    if (seg.mapLine) out.push(seg.mapLine);
+    out.push(seg.extinf);
+    if (seg.byteRange) out.push(seg.byteRange);
+    out.push(seg.uri);
+  });
+
+  out.push("#EXT-X-ENDLIST");
+  return out.join("\n");
+}
+
+async function handleStreamPreview(streamId: string, env: Env, queryToken: string | null): Promise<Response> {
+  const items = await fetchStreamItems(env);
+  const item = items.find((x) => String(x?.id) === streamId);
+  if (!item || !item.url) return json(env, { error: "Stream not found" }, 404);
+
+  const pageUrl = await decryptUrl(item.url, env);
+  if (!pageUrl) return json(env, { error: "Could not decrypt stream url" }, 400);
+
+  const segments = await fetchSegments(env, streamId, item);
+  if (!segments) return json(env, { error: "No synced segments" }, 404);
+
+  let playlistUrl = await decryptUrl(segments.segmentUrl, env);
+  if (!playlistUrl) return json(env, { error: "Could not decrypt segmentUrl" }, 400);
+
+  for (let hop = 0; hop < 3; hop++) {
+    const target = new URL(playlistUrl);
+    if (!hostAllowed(target, env)) return json(env, { error: "Host not allowed" }, 403);
+    const res = await fetch(target.toString(), {
+      headers: { "User-Agent": UA, Referer: pageUrl },
+      redirect: "follow",
+      cf: { cacheTtl: 180, cacheEverything: true },
+    } as RequestInit);
+    if (!res.ok) return json(env, { error: `Upstream ${res.status}` }, 502);
+    const text = await res.text();
+    const effectiveUrl = res.url || target.toString();
+
+    if (text.includes("#EXT-X-STREAM-INF:")) {
+      const variantUrl = pickMasterPreviewVariant(text, effectiveUrl);
+      if (!variantUrl) break;
+      playlistUrl = variantUrl;
+      continue;
+    }
+
+    const preview = buildPreviewM3u8(text, effectiveUrl, pageUrl, queryToken);
+    if (!preview) return json(env, { error: "Playlist has no segments" }, 404);
+    return new Response(preview, {
+      headers: {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Cache-Control": "private, max-age=180",
+        ...corsHeaders(env),
+      },
+    });
+  }
+
+  return json(env, { error: "Could not build preview playlist" }, 404);
 }
 
 /**
@@ -847,8 +1019,13 @@ export default {
 
     try {
       if (req.method === "GET" && url.pathname === "/api/streams") {
-        const items = await fetchStreamItems(env);
+        const items = await fetchStreamItems(env, true);
         return json(env, { items: await Promise.all(items.map((it) => publicItem(it, env))) });
+      }
+
+      const previewMatch = url.pathname.match(/^\/api\/streams\/([^/]+)\/preview\.m3u8$/);
+      if ((req.method === "GET" || req.method === "HEAD") && previewMatch) {
+        return await handleStreamPreview(decodeURIComponent(previewMatch[1]), env, queryToken);
       }
 
       const deleteMatch = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
@@ -864,6 +1041,7 @@ export default {
           const message = errBody?.detail || errBody?.error || `Upstream delete failed (HTTP ${upstream.status})`;
           return json(env, { error: String(message) }, upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502);
         }
+        invalidateStreamsCache();
         const body = upstream.status === 204 ? null : await upstream.json().catch(() => null);
         return json(env, { ok: true, id: streamId, ...(body && typeof body === "object" ? body : {}) }, 200);
       }
@@ -916,6 +1094,7 @@ export default {
       }
 
       if (req.method === "POST" && url.pathname === "/api/sync") {
+        invalidateStreamsCache();
         return await handleSync(env);
       }
 

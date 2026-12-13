@@ -15,6 +15,7 @@ interface Props {
   resolution?: string;
   duration?: string;
   nextTitle?: string;
+  poster?: string | null;
   isSaved?: boolean;
   onToggleFavorite?: () => void;
   onDelete?: () => void;
@@ -37,6 +38,7 @@ export default function Player({
   resolution,
   duration,
   nextTitle,
+  poster,
   isSaved = false,
   onToggleFavorite,
   onDelete,
@@ -132,6 +134,7 @@ export default function Player({
             videoRef={videoRef}
             frameRef={frameRef}
             frames={frames ?? null}
+            poster={poster}
             title={title}
             onNext={onNext}
             theater={theater}

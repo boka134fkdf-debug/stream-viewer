@@ -165,8 +165,13 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     setWatched(loadWatched());
     setFavorites(loadFavorites());
     setProgressMap(loadProgress());
-    // Warm up the hls.js chunk early on the watch screen so playback starts immediately.
-    if (screen === "player") void loadHls();
+    // Warm up the hls.js chunk early so both playback and card hover previews start without JS delay.
+    if (screen === "player") {
+      void loadHls();
+    } else {
+      const warm = setTimeout(() => void loadHls(), 1200);
+      return () => clearTimeout(warm);
+    }
   }, [screen]);
 
   const handleToggleFavorite = useCallback((id: string) => {
@@ -619,7 +624,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           window.location.href = vlcLink(url);
           return;
         }
-        setPreviewSrc({ key: String(item.id), url: API_BASE + proxyPath(childUrl, pageUrl) });
+        setPreviewSrc({
+          key: String(item.id),
+          url: API_BASE + proxyPath(childUrl, pageUrl),
+          previewUrl: `${API_BASE}/api/streams/${encodeURIComponent(String(item.id))}/preview.m3u8`,
+        });
         const saved = progressRef.current[String(item.id)];
         await actions.play({
           childUrl,
@@ -898,6 +907,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   badge={active?.label || active?.resolution || "IDLE"}
                   resolution={active?.resolution}
                   nextTitle={activeIndex >= 0 && activeIndex < items.length - 1 ? items[activeIndex + 1]?.title || `Stream ${activeIndex + 2}` : undefined}
+                  poster={active?.thumb ? withToken(active.thumb, token) : null}
                   isSaved={active ? Boolean(favorites[String(active.id)]) : false}
                   onToggleFavorite={active ? () => handleToggleFavorite(String(active.id)) : undefined}
                   onDelete={settings.allowDelete && active ? () => requestDelete(active) : undefined}
