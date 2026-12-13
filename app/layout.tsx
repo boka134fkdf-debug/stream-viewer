@@ -27,8 +27,8 @@ export const viewport: Viewport = {
   themeColor: "#06060a",
 };
 
-// Apply the saved colour mood before first paint so there is no flash of the default theme.
-const THEME_SCRIPT = `try{var t=localStorage.getItem("stream-viewer-theme");if(t&&/^(cozy|light|lavender|ocean|mint|sunset)$/.test(t)){document.documentElement.dataset.theme=t}}catch(e){}`;
+// Apply the saved colour mood & UI surface style before first paint, so there is no flash.
+const THEME_SCRIPT = `try{var t=localStorage.getItem("stream-viewer-theme");if(t&&/^(cozy|light|lavender|ocean|mint|sunset)$/.test(t)){document.documentElement.dataset.theme=t}var s=localStorage.getItem("stream-viewer-style");if(s&&/^(liquid|glass|glassmorphism|cinema|minimal)$/.test(s)){document.documentElement.dataset.style=s}}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

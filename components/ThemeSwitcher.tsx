@@ -6,24 +6,39 @@ import { CheckIcon, SettingsIcon } from "./Icons";
 import SyncButton from "./SyncButton";
 
 export const THEME_KEY = "stream-viewer-theme";
+export const STYLE_KEY = "stream-viewer-style";
 
 const THEMES = [
-  { id: "cozy", label: "Cinema", swatch: "#e11d48", bar: "#06060a" },
-  { id: "light", label: "Studio", swatch: "#be123c", bar: "#f8f9fc" },
-  { id: "lavender", label: "Amethyst", swatch: "#a78bfa", bar: "#0e0c1a" },
-  { id: "ocean", label: "Ocean", swatch: "#38bdf8", bar: "#08121d" },
-  { id: "mint", label: "Mint", swatch: "#0f766e", bar: "#f2fbf7" },
-  { id: "sunset", label: "Amber", swatch: "#f59e0b", bar: "#140d0a" },
+  { id: "cozy", label: "Cinema", swatch: "#f43f5e", bar: "#070910" },
+  { id: "light", label: "Studio", swatch: "#d91a4a", bar: "#ebf0fa" },
+  { id: "lavender", label: "Amethyst", swatch: "#a78bfa", bar: "#0e0b1a" },
+  { id: "ocean", label: "Ocean", swatch: "#38bdf8", bar: "#06121e" },
+  { id: "mint", label: "Mint", swatch: "#0f766e", bar: "#e5f5ed" },
+  { id: "sunset", label: "Amber", swatch: "#fb923c", bar: "#150c0c" },
 ] as const;
 
-function apply(id: string) {
+const UI_STYLES = [
+  { id: "liquid", label: "Liquid Glass", hint: "iOS 26 specular & fluid" },
+  { id: "glass", label: "Normal Glass", hint: "Clean subtle frosted" },
+  { id: "glassmorphism", label: "Glassmorphism", hint: "Vibrant frosted glow" },
+  { id: "cinema", label: "OLED Solid", hint: "Deep matte contrast" },
+  { id: "minimal", label: "Minimal Flat", hint: "Crisp & distraction-free" },
+] as const;
+
+function applyTheme(id: string) {
   const t = THEMES.find((x) => x.id === id) ?? THEMES[0];
   document.documentElement.dataset.theme = t.id;
   document.querySelector('meta[name="theme-color"]')?.setAttribute("content", t.bar);
   return t.id;
 }
 
-/** Theme & playback settings popover, persisted locally on this device. */
+function applyStyle(id: string) {
+  const s = UI_STYLES.find((x) => x.id === id) ?? UI_STYLES[0];
+  document.documentElement.dataset.style = s.id;
+  return s.id;
+}
+
+/** Theme, UI material style, and playback settings popover, persisted locally on this device. */
 export default function ThemeSwitcher({
   settings,
   onChange,
@@ -38,10 +53,12 @@ export default function ThemeSwitcher({
   const onAutoVlc = onChange;
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState("cozy");
+  const [uiStyle, setUiStyle] = useState("liquid");
   const root = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     setTheme(document.documentElement.dataset.theme || "cozy");
+    setUiStyle(document.documentElement.dataset.style || "liquid");
   }, []);
 
   useEffect(() => {
@@ -58,10 +75,17 @@ export default function ThemeSwitcher({
     };
   }, [open]);
 
-  function choose(id: string) {
-    setTheme(apply(id));
+  function chooseTheme(id: string) {
+    setTheme(applyTheme(id));
     try {
       localStorage.setItem(THEME_KEY, id);
+    } catch {}
+  }
+
+  function chooseStyle(id: string) {
+    setUiStyle(applyStyle(id));
+    try {
+      localStorage.setItem(STYLE_KEY, id);
     } catch {}
   }
 
@@ -72,74 +96,107 @@ export default function ThemeSwitcher({
         className="btn btn--ghost mood__btn"
         aria-expanded={open}
         aria-controls="mood-panel"
-        aria-label={onAutoVlc ? "Settings and theme" : "Color theme"}
+        aria-label={onAutoVlc ? "Settings, theme, and style" : "Appearance settings"}
         onClick={() => setOpen((o) => !o)}
       >
         <SettingsIcon size={17} />
-        <span className="mood__btn-label">{onAutoVlc ? "Settings" : "Theme"}</span>
+        <span className="mood__btn-label">{onAutoVlc ? "Settings" : "Appearance"}</span>
       </button>
       {open && (
-        <div id="mood-panel" className="mood__panel" role="dialog" aria-label={onAutoVlc ? "Settings" : "Color theme"}>
+        <div id="mood-panel" className="mood__panel" role="dialog" aria-label={onAutoVlc ? "Settings" : "Appearance"}>
           <div className="mood__head">
             <h2>{onAutoVlc ? "Preferences" : "Appearance"}</h2>
             <p className="eyebrow">Saved on this device</p>
           </div>
-          <div className="mood__grid" role="group" aria-label="Theme presets">
-            {THEMES.map((t) => {
-              const selected = theme === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  className="mood__opt"
-                  aria-pressed={selected}
-                  onClick={() => choose(t.id)}
-                >
-                  <span className="mood__swatch" style={{ background: t.swatch }} aria-hidden="true">
-                    {selected && <CheckIcon size={12} />}
-                  </span>
-                  <span>{t.label}</span>
-                </button>
-              );
-            })}
+
+          <div className="mood__group">
+            <p className="eyebrow">UI Surface Style</p>
+            <div className="style-grid" role="group" aria-label="UI surface styles">
+              {UI_STYLES.map((s) => {
+                const selected = uiStyle === s.id;
+                return (
+                  <button
+                    key={s.id}
+                    type="button"
+                    className="style-opt"
+                    aria-pressed={selected}
+                    onClick={() => chooseStyle(s.id)}
+                  >
+                    <span className={`style-opt__chip style-opt__chip--${s.id}`} aria-hidden="true">
+                      {selected && <CheckIcon size={11} />}
+                    </span>
+                    <span className="style-opt__text">
+                      <strong>{s.label}</strong>
+                      <span>{s.hint}</span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-          {settings && onChange && (
-            <div className="mood__section">
-              {token && (
-                <div className="mood__group">
-                  <p className="eyebrow">Library Sync</p>
-                  <SyncButton token={token} onStarted={onSyncStart} />
-                </div>
-              )}
-              <div className="mood__group">
-                <p className="eyebrow">Playback</p>
-                <label className="switch">
-                  <span>
-                    <strong>Open in VLC automatically</strong>
-                    <span className="switch__hint">Hand streams directly to VLC. Helpful for AV1 on older iPhones.</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={settings.autoVlc}
-                    onChange={(e) => onChange({ autoVlc: e.target.checked })}
-                  />
-                </label>
-                <label className="switch">
-                  <span>
-                    <strong>Scene preview filmstrip</strong>
-                    <span className="switch__hint">Generates hover & scrub thumbnails in the background. Uses extra data.</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={settings.scenePreview}
-                    onChange={(e) => onChange({ scenePreview: e.target.checked })}
-                  />
-                </label>
+
+          <div className="mood__section">
+            <div className="mood__group">
+              <p className="eyebrow">Color Theme</p>
+              <div className="mood__grid" role="group" aria-label="Theme presets">
+                {THEMES.map((t) => {
+                  const selected = theme === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="mood__opt"
+                      aria-pressed={selected}
+                      onClick={() => chooseTheme(t.id)}
+                    >
+                      <span className="mood__swatch" style={{ background: t.swatch }} aria-hidden="true">
+                        {selected && <CheckIcon size={12} />}
+                      </span>
+                      <span>{t.label}</span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
-          )}
+
+            {settings && onChange && (
+              <>
+                {token && (
+                  <div className="mood__group">
+                    <p className="eyebrow">Library Sync</p>
+                    <SyncButton token={token} onStarted={onSyncStart} />
+                  </div>
+                )}
+                <div className="mood__group">
+                  <p className="eyebrow">Playback</p>
+                  <label className="switch">
+                    <span>
+                      <strong>Open in VLC automatically</strong>
+                      <span className="switch__hint">Hand streams directly to VLC. Helpful for AV1 on older iPhones.</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={settings.autoVlc}
+                      onChange={(e) => onChange({ autoVlc: e.target.checked })}
+                    />
+                  </label>
+                  <label className="switch">
+                    <span>
+                      <strong>Scene preview filmstrip</strong>
+                      <span className="switch__hint">Generates scrub bar thumbnails in the background on desktop.</span>
+                    </span>
+                    <input
+                      type="checkbox"
+                      role="switch"
+                      checked={settings.scenePreview}
+                      onChange={(e) => onChange({ scenePreview: e.target.checked })}
+                    />
+                  </label>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       )}
     </div>
