@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import type Hls from "hls.js";
 import { API_BASE, proxyPath, withToken } from "../lib/api";
-import { isApple } from "../lib/device";
+import { isApple, isAppleMobile } from "../lib/device";
 import { loadHls } from "../lib/hls";
 
 export type Phase = "idle" | "loading" | "buffering" | "playing" | "paused" | "error";
@@ -14,6 +14,8 @@ export interface PlayerState {
   message: string;
   engine: Engine | null;
   needsTap: boolean;
+  /** True after the current stream reaches the end of playback. */
+  ended?: boolean;
   /** Set when retrying cannot help because this device lacks a decoder for the stream. */
   unsupported?: "av1";
   /** The stream was handed to an external player (VLC). */
@@ -27,6 +29,8 @@ export interface PlayRequest {
   referer: string;
   /** 4K / HEVC: Apple devices should try their native player first. */
   preferNative: boolean;
+  /** Optional resume timestamp in seconds. */
+  startPosition?: number;
 }
 
 function av1Mse(): string {
@@ -110,17 +114,33 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
     const onPlaying = () => {
       if (!activeRef.current) return;
       clearWatchdog();
-      setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false }));
+      setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false, ended: false }));
     };
     const onWaiting = () => {
       if (!activeRef.current) return;
       setState((s) => (s.phase === "playing" ? { ...s, phase: "buffering", message: "Buffering…" } : s));
     };
+    const onEnded = () => {
+      if (!activeRef.current) return;
+      setState((s) => ({ ...s, phase: "paused", message: "Finished", ended: true }));
+    };
+    // iOS Safari can resume playback after a stall without re-firing "playing".
+    const onTimeUpdate = () => {
+      if (!activeRef.current || v.paused || v.readyState < 3) return;
+      if (stateRef.current.phase === "buffering" || stateRef.current.phase === "loading") {
+        clearWatchdog();
+        setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false, ended: false }));
+      }
+    };
     v.addEventListener("playing", onPlaying);
     v.addEventListener("waiting", onWaiting);
+    v.addEventListener("ended", onEnded);
+    v.addEventListener("timeupdate", onTimeUpdate);
     return () => {
       v.removeEventListener("playing", onPlaying);
       v.removeEventListener("waiting", onWaiting);
+      v.removeEventListener("ended", onEnded);
+      v.removeEventListener("timeupdate", onTimeUpdate);
     };
   }, [videoRef, clearWatchdog]);
 
@@ -148,10 +168,22 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   );
 
   const startNative = useCallback(
-    (video: HTMLVideoElement, proxied: string, fail: Fail) => {
+    (video: HTMLVideoElement, proxied: string, fail: Fail, startPosition?: number) => {
+      video.disableRemotePlayback = false;
       video.onerror = () => fail(MEDIA_ERRORS[video.error?.code ?? 0] ?? "Native player error");
+      if (startPosition && startPosition > 5) {
+        const applyResume = () => {
+          if (Number.isFinite(video.duration) && startPosition < video.duration - 5) {
+            try {
+              video.currentTime = startPosition;
+            } catch {}
+          }
+        };
+        video.addEventListener("loadedmetadata", applyResume, { once: true });
+      }
       // Native HLS cannot set headers, so the token goes in the query string.
       video.src = `${proxied}&t=${encodeURIComponent(tokenRef.current)}`;
+      video.load();
       tryPlay(video);
     },
     [tryPlay]
@@ -163,11 +195,23 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       video: HTMLVideoElement,
       proxied: string,
       fail: Fail,
-      arm: () => void
+      arm: () => void,
+      startPosition?: number
     ) => {
+      // Required by Apple's ManagedMediaSource spec on iOS Safari so playback does not stall.
+      if (isApple()) video.disableRemotePlayback = true;
       const hls = new HlsCtor({
         enableWorker: true,
         lowLatencyMode: false,
+        startPosition: startPosition && startPosition > 5 ? startPosition : -1,
+        startFragPrefetch: true,
+        maxBufferLength: isAppleMobile() ? 24 : 36,
+        maxMaxBufferLength: isAppleMobile() ? 48 : 72,
+        backBufferLength: isAppleMobile() ? 15 : 30,
+        maxBufferHole: 0.5,
+        highBufferWatchdogPeriod: 2,
+        maxStarvationDelay: 4,
+        nudgeMaxRetry: 8,
         manifestLoadingMaxRetry: 3,
         levelLoadingMaxRetry: 3,
         fragLoadingMaxRetry: 4,
@@ -250,7 +294,9 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
 
       const nativeOk = !!video.canPlayType("application/vnd.apple.mpegurl");
       const hlsOk = !!HlsCtor && HlsCtor.isSupported();
-      const nativeFirst = nativeOk && (!hlsOk || (isApple() && req.preferNative));
+      // iPhone/iPad: prefer Apple's native HLS player first to avoid ManagedMediaSource
+      // buffer stalls after the first segment; fall back to hls.js if native fails.
+      const nativeFirst = nativeOk && (!hlsOk || isAppleMobile() || (isApple() && req.preferNative));
       const order: Engine[] = nativeFirst ? ["native", "hls.js"] : ["hls.js", "native"];
       const engines = order.filter((e) => (e === "native" ? nativeOk : hlsOk));
 
@@ -292,10 +338,10 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
           watchdogRef.current = setTimeout(() => fail("Playback did not start"), START_TIMEOUT_MS);
         };
 
-        setState({ phase: "loading", message: "Loading stream…", engine, needsTap: false });
+        setState({ phase: "loading", message: "Loading stream…", engine, needsTap: false, ended: false });
         arm();
-        if (engine === "native") startNative(video, proxied, fail);
-        else if (HlsCtor) startHlsJs(HlsCtor, video, proxied, fail, arm);
+        if (engine === "native") startNative(video, proxied, fail, req.startPosition);
+        else if (HlsCtor) startHlsJs(HlsCtor, video, proxied, fail, arm, req.startPosition);
       };
       runEngine(0);
     },

@@ -5,6 +5,7 @@ import { withToken, type StreamItem } from "../lib/api";
 import { daysLeft, type Watched } from "../lib/watched";
 import { formatDuration, type Durations } from "../lib/durations";
 import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
+import { progressFraction, type ProgressMap } from "../lib/progress";
 import { FilmIcon } from "./Brand";
 import { CheckIcon, CloseIcon, EyeIcon, PlayIcon, RefreshIcon, SearchIcon } from "./Icons";
 
@@ -26,6 +27,7 @@ const StreamCard = memo(function StreamCard({
   token,
   watchedUntil,
   seconds,
+  resumeRatio,
   onSelect,
 }: {
   item: StreamItem;
@@ -34,6 +36,7 @@ const StreamCard = memo(function StreamCard({
   token: string;
   watchedUntil?: number;
   seconds?: number;
+  resumeRatio: number;
   onSelect: (item: StreamItem) => void;
 }) {
   const id = String(item.id);
@@ -131,7 +134,13 @@ const StreamCard = memo(function StreamCard({
             <PlayIcon size={20} />
           </span>
 
-          {watchedUntil && <span className="media-stage__watched-bar" />}
+          {resumeRatio > 0 ? (
+            <span className="media-stage__progress">
+              <span style={{ width: `${Math.round(resumeRatio * 100)}%` }} />
+            </span>
+          ) : watchedUntil ? (
+            <span className="media-stage__watched-bar" />
+          ) : null}
         </span>
 
         <span className="stream-card__body">
@@ -180,11 +189,12 @@ interface Props {
   token: string;
   watched: Watched;
   durations: Durations;
+  progress?: ProgressMap;
   onSelect: (item: StreamItem) => void;
   onReload: () => void;
 }
 
-export default function StreamList({ items, listState, listError, activeId, token, watched, durations, onSelect, onReload }: Props) {
+export default function StreamList({ items, listState, listError, activeId, token, watched, durations, progress = {}, onSelect, onReload }: Props) {
   const [query, setQuery] = useState("");
   const [label, setLabel] = useState("all");
   const [hideWatched, setHideWatched] = useState(false);
@@ -423,6 +433,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
                   token={token}
                   watchedUntil={watched[String(item.id)]}
                   seconds={item.duration ?? durations[String(item.id)]}
+                  resumeRatio={progressFraction(progress[String(item.id)])}
                   onSelect={onSelect}
                 />
               ))}

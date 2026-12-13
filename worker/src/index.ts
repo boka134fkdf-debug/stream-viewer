@@ -155,7 +155,10 @@ const SEGMENT_TYPES: Record<string, string> = {
   m4s: "video/iso.segment",
   mp4: "video/mp4",
   m4v: "video/mp4",
+  cmfv: "video/mp4",
+  init: "video/mp4",
   m4a: "audio/mp4",
+  cmfa: "audio/mp4",
   aac: "audio/aac",
   mp3: "audio/mpeg",
   vtt: "text/vtt",
@@ -189,13 +192,25 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
   const range = req.headers.get("Range");
   if (range) headers["Range"] = range;
 
-  const upstream = await fetch(targetUrl.toString(), { headers, redirect: "follow" });
+  const isImg = url.searchParams.get("img") === "1";
+  const maybePlaylist = targetUrl.pathname.includes(".m3u8");
+  const cfOpts = isImg
+    ? { cacheTtl: 86400, cacheEverything: true }
+    : !maybePlaylist && !range
+      ? { cacheTtl: 600, cacheEverything: true }
+      : undefined;
+
+  const upstream = await fetch(targetUrl.toString(), {
+    headers,
+    redirect: "follow",
+    ...(cfOpts ? { cf: cfOpts } : {}),
+  } as RequestInit);
   if (!upstream.ok && upstream.status !== 206) {
     return json(env, { error: `Upstream ${upstream.status}` }, 502);
   }
 
   // Thumbnails: pass images through with their real type (segments are never treated as images).
-  if (url.searchParams.get("img") === "1") {
+  if (isImg) {
     const ct = upstream.headers.get("Content-Type") || "";
     if (!ct.toLowerCase().startsWith("image/")) return json(env, { error: "Not an image" }, 415);
     return new Response(upstream.body, {
@@ -672,7 +687,7 @@ async function checkStreamAndMaybeSync(env: Env, streamId: string, syncAll: bool
   if (await isStreamExpired(env, playlistUrl, pageUrl)) {
     return await startAutomaticSync(env, syncAll ? undefined : streamId);
   }
-  return json(env, { ready: true });
+  return json(env, { ready: true, child_url: playlistUrl, page_url: pageUrl });
 }
 
 async function handleSyncProgressCallback(req: Request, env: Env): Promise<Response> {

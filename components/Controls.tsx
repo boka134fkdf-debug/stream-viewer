@@ -57,6 +57,16 @@ export default function Controls({ videoRef, frameRef, frames, title, onNext, th
   const [visible, setVisible] = useState(true);
   const [scrub, setScrub] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
+  const [seekFlash, setSeekFlash] = useState<{ side: "left" | "right"; delta: number; seq: number } | null>(null);
+  const lastTapRef = useRef<{ time: number; side: "left" | "center" | "right" }>({ time: 0, side: "center" });
+  const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(
+    () => () => {
+      if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+    },
+    []
+  );
 
   const total = dur || frames?.duration || 0;
 
@@ -250,12 +260,45 @@ export default function Controls({ videoRef, frameRef, frames, title, onNext, th
   const trackW = trackRef.current?.clientWidth ?? 0;
   const previewLeft = shown === null ? 0 : clamp(shown * trackW, PREVIEW_W / 2, Math.max(PREVIEW_W / 2, trackW - PREVIEW_W / 2));
 
+  const handleTapArea = (e: RPointerEvent<HTMLDivElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    const relX = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
+    const side: "left" | "center" | "right" = relX < 0.3 ? "left" : relX > 0.7 ? "right" : "center";
+
+    // Touch double-tap left/right to seek ±10s (standard mobile video UX).
+    if (e.pointerType !== "mouse") {
+      const now = Date.now();
+      if (side !== "center" && lastTapRef.current.side === side && now - lastTapRef.current.time < 320) {
+        const delta = side === "left" ? -10 : 10;
+        skip(delta);
+        setSeekFlash((prev) => ({ side, delta, seq: (prev?.seq ?? 0) + 1 }));
+        if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+        flashTimerRef.current = setTimeout(() => setSeekFlash(null), 650);
+        lastTapRef.current = { time: 0, side: "center" };
+        return;
+      }
+      lastTapRef.current = { time: now, side };
+      if (visible) togglePlay();
+      else poke();
+      return;
+    }
+
+    if (visible) togglePlay();
+    else poke();
+  };
+
   return (
     <div
       className={"ctl" + (visible ? "" : " ctl--hidden")}
       onPointerMove={(e) => e.pointerType === "mouse" && poke()}
     >
-      <div className="ctl__tap" onClick={() => (visible ? togglePlay() : poke())} onDoubleClick={fullscreen} />
+      <div className="ctl__tap" onPointerUp={handleTapArea} onDoubleClick={fullscreen} />
+
+      {seekFlash && (
+        <div key={seekFlash.seq} className={`seek-flash seek-flash--${seekFlash.side}`} aria-hidden="true">
+          {seekFlash.delta > 0 ? `+${seekFlash.delta}s` : `${seekFlash.delta}s`}
+        </div>
+      )}
 
       {isFullscreen && title && (
         <div className="ctl__top">

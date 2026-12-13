@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 import { formatDuration, type Durations } from "../lib/durations";
 import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
+import { progressFraction, type ProgressMap } from "../lib/progress";
 import type { Watched } from "../lib/watched";
 import { FilmIcon } from "./Brand";
 import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, EyeIcon, PlayIcon } from "./Icons";
@@ -13,6 +14,7 @@ interface Props {
   token: string;
   durations?: Durations;
   watched?: Watched;
+  progress?: ProgressMap;
   loading?: boolean;
   onPlay: (item: StreamItem) => void;
 }
@@ -29,12 +31,14 @@ function NewVideoCard({
   token,
   duration,
   isWatched,
+  resumeRatio,
   onPlay,
 }: {
   item: StreamItem;
   token: string;
   duration?: number;
   isWatched: boolean;
+  resumeRatio: number;
   onPlay: (item: StreamItem) => void;
 }) {
   const [imgFailed, setImgFailed] = useState(false);
@@ -124,7 +128,13 @@ function NewVideoCard({
           <span className="media-stage__play" aria-hidden="true">
             <PlayIcon size={20} />
           </span>
-          {isWatched && <span className="media-stage__watched-bar" aria-hidden="true" />}
+          {resumeRatio > 0 ? (
+            <span className="media-stage__progress" aria-hidden="true">
+              <span style={{ width: `${Math.round(resumeRatio * 100)}%` }} />
+            </span>
+          ) : isWatched ? (
+            <span className="media-stage__watched-bar" aria-hidden="true" />
+          ) : null}
         </span>
 
         <span className="rail-card__body">
@@ -156,7 +166,7 @@ function NewVideoCard({
   );
 }
 
-export default function NewVideos({ items, token, durations = {}, watched = {}, loading = false, onPlay }: Props) {
+export default function NewVideos({ items, token, durations = {}, watched = {}, progress = {}, loading = false, onPlay }: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const latest = useMemo(
     () =>
@@ -226,6 +236,7 @@ export default function NewVideos({ items, token, durations = {}, watched = {}, 
               token={token}
               duration={item.duration ?? durations[id]}
               isWatched={Boolean(watched[id])}
+              resumeRatio={progressFraction(progress[id])}
               onPlay={onPlay}
             />
           );

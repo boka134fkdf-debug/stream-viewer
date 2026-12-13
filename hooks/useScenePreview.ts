@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
+import { isAppleMobile } from "../lib/device";
 import { FRAME_COUNT, getStreamFrames, readCachedFrames, type FrameSet } from "../lib/hlsFrames";
 
 export interface PreviewSource {
@@ -33,10 +34,12 @@ export function useScenePreview(src: PreviewSource | null, enabled: boolean, pla
     };
   }, [key, enabled]);
 
-  // Wait until the video is really playing, then give it a head start.
+  // Wait until the video has buffered smoothly before starting background thumbnail extraction.
+  // Skip background extraction on iOS/iPadOS: opening a second <video> + hls.js instance
+  // competes for WebKit's hardware decoder and ManagedMediaSource memory, stalling playback.
   useEffect(() => {
-    if (!enabled || !key || !playing || armed === key) return;
-    const t = setTimeout(() => setArmed(key), 2500);
+    if (!enabled || !key || !playing || armed === key || isAppleMobile()) return;
+    const t = setTimeout(() => setArmed(key), 6000);
     return () => clearTimeout(t);
   }, [enabled, key, playing, armed]);
 

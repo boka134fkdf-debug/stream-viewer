@@ -6,7 +6,9 @@ import { API_BASE, apiFetch, AuthError, proxyPath, vlcLink, withToken, type Stre
 import { formatDuration, loadDurations, saveDuration, type Durations } from "../lib/durations";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { loadWatched, markWatched, type Watched } from "../lib/watched";
+import { clearProgress, loadProgress, saveProgress, type ProgressMap } from "../lib/progress";
 import { isUhd } from "../lib/device";
+import { loadHls } from "../lib/hls";
 import { useScenePreview, type PreviewSource } from "../hooks/useScenePreview";
 import { usePlayer } from "../hooks/usePlayer";
 import Player from "./Player";
@@ -67,23 +69,54 @@ function isSyncProgress(value: unknown): value is SyncProgress {
 }
 
 const PREPARED_STREAM_KEY = "stream-viewer-prepared-stream";
+const STREAM_CACHE_KEY = "stream-viewer-streams-cache";
 
-function rememberPreparedStream(id: string) {
+type PreparedStream = {
+  child_url?: string;
+  page_url?: string;
+};
+
+function rememberPreparedStream(id: string, resolved?: PreparedStream) {
   try {
-    sessionStorage.setItem(PREPARED_STREAM_KEY, JSON.stringify({ id, at: Date.now() }));
+    sessionStorage.setItem(
+      PREPARED_STREAM_KEY,
+      JSON.stringify({ id, at: Date.now(), child_url: resolved?.child_url, page_url: resolved?.page_url })
+    );
   } catch {}
 }
 
-function takePreparedStream(id: string): boolean {
+function takePreparedStream(id: string): PreparedStream | null {
   try {
     const raw = sessionStorage.getItem(PREPARED_STREAM_KEY);
     sessionStorage.removeItem(PREPARED_STREAM_KEY);
-    if (!raw) return false;
-    const value = JSON.parse(raw) as { id?: unknown; at?: unknown };
-    return value.id === id && typeof value.at === "number" && Date.now() - value.at < 120_000;
+    if (!raw) return null;
+    const value = JSON.parse(raw) as { id?: unknown; at?: unknown; child_url?: unknown; page_url?: unknown };
+    if (value.id !== id || typeof value.at !== "number" || Date.now() - value.at >= 120_000) return null;
+    return {
+      child_url: typeof value.child_url === "string" ? value.child_url : undefined,
+      page_url: typeof value.page_url === "string" ? value.page_url : undefined,
+    };
   } catch {
-    return false;
+    return null;
   }
+}
+
+function loadCachedStreams(): StreamItem[] {
+  try {
+    const raw = sessionStorage.getItem(STREAM_CACHE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as { at?: unknown; items?: unknown };
+    if (typeof parsed.at !== "number" || Date.now() - parsed.at > 10 * 60_000 || !Array.isArray(parsed.items)) return [];
+    return parsed.items as StreamItem[];
+  } catch {
+    return [];
+  }
+}
+
+function saveCachedStreams(items: StreamItem[]) {
+  try {
+    sessionStorage.setItem(STREAM_CACHE_KEY, JSON.stringify({ at: Date.now(), items }));
+  } catch {}
 }
 
 export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
@@ -106,6 +139,9 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
 
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [watched, setWatched] = useState<Watched>({});
+  const [progressMap, setProgressMap] = useState<ProgressMap>({});
+  const progressRef = useRef<ProgressMap>({});
+  progressRef.current = progressMap;
   const [smartSync, setSmartSync] = useState<SmartSyncState | null>(null);
   const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
   const [monitoringSync, setMonitoringSync] = useState(false);
@@ -119,7 +155,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   useEffect(() => {
     setSettings(loadSettings());
     setWatched(loadWatched());
-  }, []);
+    setProgressMap(loadProgress());
+    // Warm up the hls.js chunk early on the watch screen so playback starts immediately.
+    if (screen === "player") void loadHls();
+  }, [screen]);
 
   useEffect(() => {
     if (!pageBlocking) return;
@@ -187,16 +226,40 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     if (state.phase === "playing" && active) setWatched(markWatched(String(active.id)));
   }, [state.phase, active]);
 
-  // Learn each stream's length from the player the first time it loads.
+  // Learn each stream's length and persist resume position every ~5s, on pause, and on leave.
   useEffect(() => {
     const v = videoRef.current;
     if (!v || !active) return;
     const id = String(active.id);
+    let lastSavedAt = 0;
     const onDur = () => {
       if (Number.isFinite(v.duration) && v.duration > 0) setDurations(saveDuration(id, v.duration));
     };
+    const persistNow = () => {
+      if (Number.isFinite(v.duration) && v.duration > 0) {
+        setProgressMap(saveProgress(id, v.currentTime || 0, v.duration));
+      }
+    };
+    const onTime = () => {
+      const now = Date.now();
+      if (now - lastSavedAt < 5000) return;
+      lastSavedAt = now;
+      persistNow();
+    };
+    const onEnded = () => setProgressMap(clearProgress(id));
     v.addEventListener("durationchange", onDur);
-    return () => v.removeEventListener("durationchange", onDur);
+    v.addEventListener("timeupdate", onTime);
+    v.addEventListener("pause", persistNow);
+    v.addEventListener("ended", onEnded);
+    window.addEventListener("pagehide", persistNow);
+    return () => {
+      persistNow();
+      v.removeEventListener("durationchange", onDur);
+      v.removeEventListener("timeupdate", onTime);
+      v.removeEventListener("pause", persistNow);
+      v.removeEventListener("ended", onEnded);
+      window.removeEventListener("pagehide", persistNow);
+    };
   }, [active]);
 
   // Scene thumbnails for the scrub bar (built on this device, cached per stream).
@@ -348,20 +411,23 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   );
 
   const prepareSelectedStream = useCallback(
-    async (item: StreamItem): Promise<boolean> => {
+    async (item: StreamItem): Promise<PreparedStream | null> => {
       const requestId = ++smartSyncRequestRef.current;
       setSmartSync({ item, status: "checking", message: "Checking the stream and its first segment…" });
       try {
         for (let attempt = 0; attempt < 120; attempt++) {
-          if (requestId !== smartSyncRequestRef.current) return false;
+          if (requestId !== smartSyncRequestRef.current) return null;
           const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/prepare`, {
             method: "POST",
           });
           const data = await res.json().catch(() => ({}));
-          if (requestId !== smartSyncRequestRef.current) return false;
+          if (requestId !== smartSyncRequestRef.current) return null;
           if (res.ok && data?.ready === true) {
             setSmartSync(null);
-            return true;
+            return {
+              child_url: typeof data.child_url === "string" ? data.child_url : undefined,
+              page_url: typeof data.page_url === "string" ? data.page_url : undefined,
+            };
           }
           if (res.status === 202 && data?.syncing === true) {
             onSyncStarted(data.scope === "stream" ? "stream" : "all", data.scope === "stream" ? String(item.id) : null);
@@ -379,7 +445,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         }
         throw new Error("Sync is taking longer than expected. You can retry from the home screen.");
       } catch (err) {
-        if (requestId !== smartSyncRequestRef.current) return false;
+        if (requestId !== smartSyncRequestRef.current) return null;
         if (err instanceof AuthError) {
           setSmartSync(null);
           authFailRef.current();
@@ -390,7 +456,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             message: err instanceof Error ? err.message : String(err),
           });
         }
-        return false;
+        return null;
       }
     },
     [onSyncStarted, token]
@@ -402,17 +468,27 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, []);
 
   const loadStreams = useCallback(async () => {
-    setListState("loading");
+    const cached = loadCachedStreams();
+    if (cached.length > 0) {
+      setItems(cached);
+      setListState("ready");
+    } else {
+      setListState("loading");
+    }
     try {
       const res = await apiFetch(token, "/api/streams");
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       const data = await res.json();
-      setItems(Array.isArray(data?.items) ? data.items : []);
+      const fresh = Array.isArray(data?.items) ? data.items : [];
+      setItems(fresh);
+      saveCachedStreams(fresh);
       setListState("ready");
     } catch (err) {
       if (err instanceof AuthError) return authFailRef.current();
-      setListError(err instanceof Error ? err.message : String(err));
-      setListState("error");
+      if (cached.length === 0) {
+        setListError(err instanceof Error ? err.message : String(err));
+        setListState("error");
+      }
     }
   }, [token]);
 
@@ -436,40 +512,48 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [screen]);
 
   const select = useCallback(
-    async (item: StreamItem, alreadyPrepared = false) => {
+    async (item: StreamItem, preResolved: PreparedStream | null = null) => {
       const ticket = ++ticketRef.current;
       setActive(item);
       setPreviewSrc(null);
-      actions.begin("Finding stream…");
+      actions.begin("Starting stream…");
       try {
-        const prepared = alreadyPrepared || takePreparedStream(String(item.id));
-        const isReady = prepared || (await prepareSelectedStream(item));
+        const prepared = preResolved ?? takePreparedStream(String(item.id)) ?? (await prepareSelectedStream(item));
         if (ticket !== ticketRef.current) return;
-        if (!isReady) {
+        if (!prepared) {
           actions.fail("The stream could not be prepared. Check the sync status and try again.");
           return;
         }
-        const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/resolve`, {
-          method: "POST",
-        });
-        const data = await res.json().catch(() => ({}));
-        if (ticket !== ticketRef.current) return;
-        if (!res.ok || !data?.child_url) {
-          actions.fail(data?.error ? String(data.error) : `Could not load stream (HTTP ${res.status})`);
-          return;
+        let childUrl = prepared.child_url;
+        let pageUrl = prepared.page_url ?? "";
+        // Only hit /resolve if /prepare did not already return the decrypted playlist URL.
+        if (!childUrl) {
+          const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/resolve`, {
+            method: "POST",
+          });
+          const data = await res.json().catch(() => ({}));
+          if (ticket !== ticketRef.current) return;
+          if (!res.ok || !data?.child_url) {
+            actions.fail(data?.error ? String(data.error) : `Could not load stream (HTTP ${res.status})`);
+            return;
+          }
+          childUrl = String(data.child_url);
+          pageUrl = String(data.page_url ?? "");
         }
         if (autoVlcRef.current) {
-          const url = withToken(API_BASE + proxyPath(data.child_url, data.page_url ?? ""), token);
+          const url = withToken(API_BASE + proxyPath(childUrl, pageUrl), token);
           actions.openExternal(url);
           setWatched(markWatched(String(item.id)));
           window.location.href = vlcLink(url);
           return;
         }
-        setPreviewSrc({ key: String(item.id), url: API_BASE + proxyPath(data.child_url, data.page_url ?? "") });
+        setPreviewSrc({ key: String(item.id), url: API_BASE + proxyPath(childUrl, pageUrl) });
+        const saved = progressRef.current[String(item.id)];
         await actions.play({
-          childUrl: data.child_url,
-          referer: data.page_url ?? "",
+          childUrl,
+          referer: pageUrl,
           preferNative: isUhd(item),
+          startPosition: saved?.time,
         });
       } catch (err) {
         if (err instanceof AuthError) return authFailRef.current();
@@ -492,10 +576,12 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       if (openingVideoRef.current) return;
       openingVideoRef.current = true;
       setOpeningVideo(item);
+      void loadHls(); // warm up hls.js chunk in parallel with /prepare
       let navigationRequested = false;
       try {
-        if (!(await prepareSelectedStream(item))) return;
-        rememberPreparedStream(String(item.id));
+        const prepared = await prepareSelectedStream(item);
+        if (!prepared) return;
+        rememberPreparedStream(String(item.id), prepared);
         router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`);
         navigationRequested = true;
         openingTimeoutRef.current = setTimeout(() => {
@@ -526,9 +612,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       openingVideoRef.current = true;
       setOpeningVideo(item);
       try {
-        if (!(await prepareSelectedStream(item))) return;
+        const prepared = await prepareSelectedStream(item);
+        if (!prepared) return;
         router.replace(`/watch/?id=${encodeURIComponent(String(item.id))}`);
-        await select(item, true);
+        await select(item, prepared);
       } finally {
         openingVideoRef.current = false;
         setOpeningVideo(null);
@@ -683,6 +770,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               token={token}
               durations={durations}
               watched={watched}
+              progress={progressMap}
               loading={listState === "loading"}
               onPlay={openPlayer}
             />
@@ -725,6 +813,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   duration={active ? formatDuration(durationOf(active)) : ""}
                   badge={active?.label || active?.resolution || "IDLE"}
                   resolution={active?.resolution}
+                  nextTitle={activeIndex >= 0 && activeIndex < items.length - 1 ? items[activeIndex + 1]?.title || `Stream ${activeIndex + 2}` : undefined}
                   theater={theater}
                   onToggleTheater={() => setTheater((t) => !t)}
                   onRetry={() => active && void select(active)}
@@ -751,6 +840,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               token={token}
               watched={watched}
               durations={durations}
+              progress={progressMap}
               activeId={active ? String(active.id) : null}
               onSelect={openPlayer}
               onReload={loadStreams}

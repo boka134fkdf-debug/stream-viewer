@@ -14,12 +14,13 @@ interface Props {
   badge: string;
   resolution?: string;
   duration?: string;
+  nextTitle?: string;
   frames?: FrameSet | null;
   theater?: boolean;
   onToggleTheater?: () => void;
   onRetry: () => void;
   onResume: () => void;
-  /** Skip to the next stream (offered when this one can never play on this device). */
+  /** Skip to the next stream (offered when this one can never play on this device, or at end of video). */
   onNext?: () => void;
   getDebug: () => string;
   getExternalUrl: () => string;
@@ -32,6 +33,7 @@ export default function Player({
   badge,
   resolution,
   duration,
+  nextTitle,
   frames,
   theater = false,
   onToggleTheater,
@@ -41,11 +43,33 @@ export default function Player({
   getDebug,
   getExternalUrl,
 }: Props) {
-  const { phase, message, engine, needsTap } = state;
+  const { phase, message, engine, needsTap, ended } = state;
   const frameRef = useRef<HTMLDivElement>(null);
   const [debug, setDebug] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
+  const [countdown, setCountdown] = useState<number | null>(null);
+
+  // Cancelable 5-second "Up Next" auto-play countdown when a stream finishes.
+  useEffect(() => {
+    if (!ended || !onNext) {
+      setCountdown(null);
+      return;
+    }
+    setCountdown(5);
+    const interval = setInterval(() => {
+      setCountdown((prev) => {
+        if (prev === null) return null;
+        if (prev <= 1) {
+          clearInterval(interval);
+          onNext();
+          return null;
+        }
+        return prev - 1;
+      });
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [ended, onNext]);
 
   // Lock-screen / control-center metadata (iOS, Android, desktop media keys).
   useEffect(() => {
@@ -142,6 +166,24 @@ export default function Player({
             <button type="button" className="play-btn" onClick={onResume} aria-label="Play video">
               <PlayIcon size={30} />
             </button>
+          </div>
+        )}
+
+        {ended && countdown !== null && onNext && (
+          <div className="upnext-overlay" role="status" aria-live="polite">
+            <div className="upnext-overlay__text">
+              <span className="eyebrow eyebrow--accent">Up next in {countdown}s</span>
+              <strong>{nextTitle || "Next stream"}</strong>
+            </div>
+            <div className="upnext-overlay__actions">
+              <button type="button" className="btn btn--primary btn--sm" onClick={() => { setCountdown(null); onNext(); }}>
+                <NextTrackIcon size={15} />
+                <span>Play now</span>
+              </button>
+              <button type="button" className="btn btn--ghost btn--sm" onClick={() => setCountdown(null)}>
+                Cancel
+              </button>
+            </div>
           </div>
         )}
 
