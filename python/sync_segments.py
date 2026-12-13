@@ -318,6 +318,18 @@ async def sniff_codec(client: httpx.AsyncClient, init_url: str, referer: str | N
     return "unknown"
 
 
+def _variant_height(v: dict) -> int:
+    if v.get("height"):
+        return int(v["height"])
+    res = str(v.get("resolution") or "")
+    if "x" in res:
+        try:
+            return int(res.split("x", 1)[1])
+        except ValueError:
+            return 0
+    return 0
+
+
 async def pick_playable(
     client: httpx.AsyncClient,
     variants: list[dict],
@@ -335,9 +347,14 @@ async def pick_playable(
     if codec != "av1" or not avoid_av1:
         return playlist_url, segments, codec
 
-    want = chosen.get("height") or 0
-    others = [v for v in variants if v.get("child_url") and v["child_url"] != chosen["child_url"]]
-    others.sort(key=lambda v: (abs((v.get("height") or 0) - want), -(v.get("bandwidth") or 0)))
+    want = _variant_height(chosen)
+    others = [
+        v for v in variants
+        if v.get("child_url")
+        and v["child_url"] != chosen["child_url"]
+        and "av01" not in str(v.get("codecs") or "").lower()
+    ]
+    others.sort(key=lambda v: (abs(_variant_height(v) - want), -(v.get("bandwidth") or 0)))
     for v in others:
         try:
             alt_url, alt_segments = await collect_segments(client, v["child_url"], page_url)
@@ -345,7 +362,7 @@ async def pick_playable(
             continue
         alt_codec = await sniff_codec(client, alt_segments[0], page_url)
         if alt_codec != "av1":
-            print(f"       AV1 variant replaced by {alt_codec} ({v.get('width')}x{v.get('height')})")
+            print(f"       AV1 variant replaced by {alt_codec} ({v.get('resolution') or _variant_height(v)})")
             return alt_url, alt_segments, alt_codec
     print("       WARNING: only AV1 is available for this stream (will not play on older iPhones)")
     return playlist_url, segments, codec
@@ -360,6 +377,7 @@ async def scrape_and_select(
     label: str,
     stream_id: str,
     attempts: int = VARIANT_ATTEMPTS,
+    avoid_av1: bool = True,
 ) -> tuple[list[dict], dict | None]:
     """
     Scrape variants and select one. Re-scrapes from scratch on every attempt and
@@ -368,7 +386,10 @@ async def scrape_and_select(
     for attempt in range(1, attempts + 1):
         try:
             variants = await asyncio.to_thread(handler.scrape_variants, page_url)
-            variant = handler.select_variant(variants, label)
+            try:
+                variant = handler.select_variant(variants, label, avoid_av1=avoid_av1)
+            except TypeError:
+                variant = handler.select_variant(variants, label)
             return variants, variant
         except RuntimeError as exc:
             if RETRY_MSG not in str(exc) or attempt == attempts:
@@ -467,7 +488,7 @@ async def sync_one(
             page_url = decrypt_url(encrypted_page)
 
             handler = get_handler(page_url)
-            variants, variant = await scrape_and_select(handler, page_url, label, stream_id)
+            variants, variant = await scrape_and_select(handler, page_url, label, stream_id, avoid_av1=avoid_av1)
             if not variant or not variant.get("child_url"):
                 raise RuntimeError(f"No variant found for {label}")
 

@@ -25,10 +25,12 @@ export function proxyPath(childUrl: string, referer: string): string {
   return `/proxy?url=${encodeURIComponent(childUrl)}` + (referer ? `&ref=${encodeURIComponent(referer)}` : "");
 }
 
-/** Link that opens a stream in VLC (iOS uses x-callback, Android / desktop use the vlc:// scheme). */
+/** Link that opens a stream in VLC (iOS uses x-callback with return URL, Android / desktop use vlc://). */
 export function vlcLink(streamUrl: string): string {
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-  return ios ? `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}` : `vlc://${streamUrl}`;
+  if (!ios) return `vlc://${streamUrl}`;
+  const ret = typeof window !== "undefined" ? `&x-success=${encodeURIComponent(window.location.href)}` : "";
+  return `vlc-x-callback://x-callback-url/stream?url=${encodeURIComponent(streamUrl)}${ret}`;
 }
 
 export class AuthError extends Error {

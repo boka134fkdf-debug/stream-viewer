@@ -141,5 +141,56 @@ class SyncProgressCallbackTests(unittest.IsolatedAsyncioTestCase):
         client.post.assert_not_awaited()
 
 
+class IosH264SelectionTests(unittest.TestCase):
+    def test_w001_prefers_h264_json_over_av1_preload(self):
+        from handlers.W001 import extract_master_urls_from_html
+
+        html = """
+        <html><head>
+          <link rel="preload" href="https://cdn.example/video/av1/_TPL_.h264.av1.m3u8" as="fetch" />
+          <script>
+            window.initials = {"xplayerSettings":{"sources":{"hls":{
+              "av1":{"url":"https:\\/\\/cdn.example\\/video\\/av1\\/master.m3u8"},
+              "h264":{"url":"https:\\/\\/cdn.example\\/video\\/h264\\/master.m3u8","fallback":"https:\\/\\/cdn2.example\\/video\\/h264\\/master.m3u8"}
+            }}}};
+          </script>
+        </head></html>
+        """
+        urls = extract_master_urls_from_html(html, "https://video.example/watch/1")
+        self.assertEqual(urls[0], "https://cdn.example/video/h264/master.m3u8")
+        self.assertEqual(urls[1], "https://cdn2.example/video/h264/master.m3u8")
+        self.assertIn("https://cdn.example/video/av1/_TPL_.h264.av1.m3u8", urls)
+
+    def test_w001_falls_back_to_preload_when_no_json(self):
+        from handlers.W001 import extract_master_urls_from_html
+
+        html = '<html><head><link rel="preload" href="/hls/master.m3u8" /></head></html>'
+        urls = extract_master_urls_from_html(html, "https://video.example/watch/1")
+        self.assertEqual(urls, ["https://video.example/hls/master.m3u8"])
+
+    def test_select_variant_prefers_non_av1_at_same_label(self):
+        from handlers.W001 import W001Handler
+
+        handler = W001Handler()
+        variants = [
+            {
+                "resolution": "1920x1080",
+                "height": 1080,
+                "label": "FHD",
+                "codecs": "avc1.640028,mp4a.40.2",
+                "child_url": "https://cdn.example/1080p_h264.m3u8",
+            },
+            {
+                "resolution": "1920x1080",
+                "height": 1080,
+                "label": "FHD",
+                "codecs": "av01.0.08M.08,mp4a.40.2",
+                "child_url": "https://cdn.example/1080p_av1.m3u8",
+            },
+        ]
+        chosen = handler.select_variant(variants, "FHD", avoid_av1=True)
+        self.assertEqual(chosen["child_url"], "https://cdn.example/1080p_h264.m3u8")
+
+
 if __name__ == "__main__":
     unittest.main()
