@@ -1,13 +1,15 @@
 "use client";
 
-import { memo, useDeferredValue, useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { memo, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 import { daysLeft, type Watched } from "../lib/watched";
 import { formatDuration, type Durations } from "../lib/durations";
-import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
+import type { Favorites } from "../lib/favorites";
 import { progressFraction, type ProgressMap } from "../lib/progress";
+import { useCardPreviewGesture } from "../hooks/useCardPreviewGesture";
 import { FilmIcon } from "./Brand";
-import { CheckIcon, CloseIcon, EyeIcon, PlayIcon, RefreshIcon, SearchIcon } from "./Icons";
+import CardLivePreview from "./CardLivePreview";
+import { BookmarkIcon, CheckIcon, CloseIcon, EyeIcon, PlayIcon, RefreshIcon, SearchIcon } from "./Icons";
 
 export type ListState = "loading" | "ready" | "error";
 type SortOrder = "default" | "newest" | "title";
@@ -28,7 +30,9 @@ const StreamCard = memo(function StreamCard({
   watchedUntil,
   seconds,
   resumeRatio,
+  isSaved,
   onSelect,
+  onToggleFavorite,
 }: {
   item: StreamItem;
   n: number;
@@ -37,70 +41,51 @@ const StreamCard = memo(function StreamCard({
   watchedUntil?: number;
   seconds?: number;
   resumeRatio: number;
+  isSaved: boolean;
   onSelect: (item: StreamItem) => void;
+  onToggleFavorite?: (id: string) => void;
 }) {
   const id = String(item.id);
+  const cardRef = useRef<HTMLLIElement>(null);
   const [imgFailed, setImgFailed] = useState(false);
-  const [frames, setFrames] = useState<FrameSet | null>(null);
-  const [previewing, setPreviewing] = useState(false);
-  const [previewMessage, setPreviewMessage] = useState("");
-  const [frameIndex, setFrameIndex] = useState(0);
-  const previewRequest = useRef(0);
+
+  const {
+    previewing,
+    holding,
+    note,
+    startPreview,
+    stopPreview,
+    shouldIgnoreClick,
+    handleUnavailable,
+    gestureProps,
+  } = useCardPreviewGesture(`catalog-${id}`, cardRef);
 
   useEffect(() => setImgFailed(false), [item.thumb]);
   const src = item.thumb && !imgFailed ? withToken(item.thumb, token) : null;
-
-  useEffect(() => {
-    if (!previewing || !frames || frames.frames.length < 2) return;
-    const timer = setInterval(() => setFrameIndex((index) => (index + 1) % frames.frames.length), 850);
-    return () => clearInterval(timer);
-  }, [previewing, frames]);
-
-  async function showPreview() {
-    const request = ++previewRequest.current;
-    setPreviewMessage("");
-    const cached = frames ?? (await readCachedFrames(id));
-    if (request !== previewRequest.current) return;
-    if (!cached?.frames.length) {
-      setPreviewing(false);
-      setPreviewMessage("Play once to generate scene preview.");
-      return;
-    }
-    setFrames(cached);
-    setFrameIndex(0);
-    setPreviewing(true);
-  }
-
-  function hidePreview() {
-    previewRequest.current++;
-    setPreviewing(false);
-    setPreviewMessage("");
-  }
-
-  function handlePointerEnter(event: PointerEvent<HTMLElement>) {
-    if (event.pointerType === "mouse") void showPreview();
-  }
-
-  function handlePointerLeave(event: PointerEvent<HTMLElement>) {
-    if (event.pointerType === "mouse") hidePreview();
-  }
 
   const title = item.title || item.resolution || "Untitled stream";
   const formattedDuration = formatDuration(seconds);
 
   return (
     <li
-      className={"stream-card" + (active ? " stream-card--active" : "")}
-      onPointerEnter={handlePointerEnter}
-      onPointerLeave={handlePointerLeave}
+      ref={cardRef}
+      className={
+        "stream-card" +
+        (active ? " stream-card--active" : "") +
+        (holding ? " card--holding" : "") +
+        (previewing ? " card--previewing" : "")
+      }
+      {...gestureProps}
     >
       <button
         type="button"
         className="stream-card__select"
         aria-current={active ? "true" : undefined}
-        onClick={() => onSelect(item)}
-        onFocus={() => void showPreview()}
-        onBlur={hidePreview}
+        onClick={() => {
+          if (shouldIgnoreClick()) return;
+          stopPreview();
+          onSelect(item);
+        }}
       >
         <span className="media-stage" aria-hidden="true">
           {src ? (
@@ -118,29 +103,34 @@ const StreamCard = memo(function StreamCard({
               <FilmIcon size={28} />
             </span>
           )}
-          {previewing && frames?.frames.length ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img className="media-stage__frame" src={frames.frames[frameIndex]} alt="" />
-          ) : null}
 
-          <span className="media-stage__badges">
-            <span className="pill-badge">#{n}</span>
-            {item.label && <span className="pill-badge pill-badge--accent">{item.label}</span>}
-          </span>
+          {previewing && (
+            <CardLivePreview item={item} token={token} durationHint={seconds} onUnavailable={handleUnavailable} />
+          )}
 
-          {formattedDuration && <span className="duration duration--overlay">{formattedDuration}</span>}
-
-          <span className="media-stage__play">
-            <PlayIcon size={20} />
-          </span>
-
-          {resumeRatio > 0 ? (
-            <span className="media-stage__progress">
-              <span style={{ width: `${Math.round(resumeRatio * 100)}%` }} />
+          {!previewing && (
+            <span className="media-stage__badges">
+              <span className="pill-badge">#{n}</span>
+              {item.label && <span className="pill-badge pill-badge--accent">{item.label}</span>}
             </span>
-          ) : watchedUntil ? (
-            <span className="media-stage__watched-bar" />
-          ) : null}
+          )}
+
+          {!previewing && formattedDuration && <span className="duration duration--overlay">{formattedDuration}</span>}
+
+          {!previewing && (
+            <span className="media-stage__play">
+              <PlayIcon size={20} />
+            </span>
+          )}
+
+          {!previewing &&
+            (resumeRatio > 0 ? (
+              <span className="media-stage__progress">
+                <span style={{ width: `${Math.round(resumeRatio * 100)}%` }} />
+              </span>
+            ) : watchedUntil ? (
+              <span className="media-stage__watched-bar" />
+            ) : null)}
         </span>
 
         <span className="stream-card__body">
@@ -161,20 +151,35 @@ const StreamCard = memo(function StreamCard({
         </span>
       </button>
 
-      <button
-        type="button"
-        className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
-        aria-label={`${previewing ? "Stop" : "Show"} preview for ${title}`}
-        aria-pressed={previewing}
-        onClick={() => (previewing ? hidePreview() : void showPreview())}
-      >
-        {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
-        <span>{previewing ? "Stop" : "Preview"}</span>
-      </button>
+      <div className="card-actions" data-card-action="group">
+        {onToggleFavorite && (
+          <button
+            type="button"
+            data-card-action="favorite"
+            className={"card-icon-btn" + (isSaved ? " card-icon-btn--saved" : "")}
+            aria-label={isSaved ? `Remove ${title} from My List` : `Save ${title} to My List`}
+            aria-pressed={isSaved}
+            onClick={() => onToggleFavorite(id)}
+          >
+            <BookmarkIcon size={13} filled={isSaved} />
+          </button>
+        )}
+        <button
+          type="button"
+          data-card-action="preview"
+          className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
+          aria-label={`${previewing ? "Stop" : "Play"} live preview for ${title}`}
+          aria-pressed={previewing}
+          onClick={() => (previewing ? stopPreview() : startPreview())}
+        >
+          {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
+          <span>{previewing ? "Stop" : "Preview"}</span>
+        </button>
+      </div>
 
-      {previewMessage && (
+      {note && (
         <span className="card-toast" role="status">
-          {previewMessage}
+          {note}
         </span>
       )}
     </li>
@@ -190,14 +195,30 @@ interface Props {
   watched: Watched;
   durations: Durations;
   progress?: ProgressMap;
+  favorites?: Favorites;
   onSelect: (item: StreamItem) => void;
+  onToggleFavorite?: (id: string) => void;
   onReload: () => void;
 }
 
-export default function StreamList({ items, listState, listError, activeId, token, watched, durations, progress = {}, onSelect, onReload }: Props) {
+export default function StreamList({
+  items,
+  listState,
+  listError,
+  activeId,
+  token,
+  watched,
+  durations,
+  progress = {},
+  favorites = {},
+  onSelect,
+  onToggleFavorite,
+  onReload,
+}: Props) {
   const [query, setQuery] = useState("");
   const [label, setLabel] = useState("all");
   const [hideWatched, setHideWatched] = useState(false);
+  const [onlySaved, setOnlySaved] = useState(false);
   const [sortOrder, setSortOrder] = useState<SortOrder>("default");
   const [page, setPage] = useState(1);
   const deferredQuery = useDeferredValue(query);
@@ -206,12 +227,18 @@ export default function StreamList({ items, listState, listError, activeId, toke
   const indexed = useMemo(() => items.map((item, i) => ({ item, n: i + 1 })), [items]);
   const labels = useMemo(() => Array.from(new Set(items.map((i) => i.label || "N/A"))), [items]);
   const hasWatched = useMemo(() => Object.keys(watched).length > 0, [watched]);
+  const savedCount = useMemo(
+    () => items.reduce((acc, item) => acc + (favorites[String(item.id)] ? 1 : 0), 0),
+    [items, favorites]
+  );
 
   const visible = useMemo(() => {
     const q = deferredQuery.trim().toLowerCase();
     const filtered = indexed.filter(({ item }) => {
+      const id = String(item.id);
       if (label !== "all" && (item.label || "N/A") !== label) return false;
-      if (hideWatched && watched[String(item.id)]) return false;
+      if (hideWatched && watched[id]) return false;
+      if (onlySaved && !favorites[id]) return false;
       if (!q) return true;
       return `${item.title ?? ""} ${item.id} ${item.label ?? ""} ${item.resolution ?? ""} ${item.status ?? ""}`.toLowerCase().includes(q);
     });
@@ -227,7 +254,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
       return [...filtered].sort((a, b) => (a.item.title || "").localeCompare(b.item.title || ""));
     }
     return filtered;
-  }, [indexed, deferredQuery, label, hideWatched, watched, sortOrder]);
+  }, [indexed, deferredQuery, label, hideWatched, onlySaved, watched, favorites, sortOrder]);
 
   const pageCount = Math.max(1, Math.ceil(visible.length / PAGE_SIZE));
   const currentPage = Math.min(page, pageCount);
@@ -252,13 +279,13 @@ export default function StreamList({ items, listState, listError, activeId, toke
     return () => observer.disconnect();
   }, [currentPage, pageCount]);
 
-  const activeFilterCount = (label !== "all" ? 1 : 0) + (hideWatched ? 1 : 0) + (query.trim() ? 1 : 0);
+  const activeFilterCount = (label !== "all" ? 1 : 0) + (hideWatched ? 1 : 0) + (onlySaved ? 1 : 0) + (query.trim() ? 1 : 0);
 
   return (
     <section className="catalog" id="streams" aria-labelledby="catalog-title">
       <div className="section-head catalog__head">
         <div className="catalog__heading">
-          <p className="eyebrow eyebrow--accent">Full library</p>
+          <p className="eyebrow eyebrow--accent">Full library · Hold card for live scene preview</p>
           <div className="catalog__title-row">
             <h2 className="section-title" id="catalog-title">All Streams</h2>
             {listState === "ready" && (
@@ -322,7 +349,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
           )}
         </div>
 
-        {(labels.length > 1 || hasWatched) && (
+        {(labels.length > 1 || hasWatched || savedCount > 0) && (
           <div className="chips" role="group" aria-label="Filter streams">
             {labels.length > 1 &&
               ["all", ...labels].map((l) => (
@@ -339,6 +366,20 @@ export default function StreamList({ items, listState, listError, activeId, toke
                   {l === "all" ? "All qualities" : l}
                 </button>
               ))}
+            {savedCount > 0 && (
+              <button
+                type="button"
+                className={"chip" + (onlySaved ? " chip--on" : "")}
+                aria-pressed={onlySaved}
+                onClick={() => {
+                  setOnlySaved((prev) => !prev);
+                  setPage(1);
+                }}
+              >
+                <BookmarkIcon size={12} filled={onlySaved} />
+                <span>My List ({savedCount})</span>
+              </button>
+            )}
             {hasWatched && (
               <button
                 type="button"
@@ -360,6 +401,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
                   setQuery("");
                   setLabel("all");
                   setHideWatched(false);
+                  setOnlySaved(false);
                   setPage(1);
                 }}
               >
@@ -412,6 +454,7 @@ export default function StreamList({ items, listState, listError, activeId, toke
                   setQuery("");
                   setLabel("all");
                   setHideWatched(false);
+                  setOnlySaved(false);
                   setPage(1);
                 }}
               >
@@ -424,19 +467,24 @@ export default function StreamList({ items, listState, listError, activeId, toke
         {listState === "ready" && visible.length > 0 && (
           <div className="list__results">
             <ul className="stream-cards">
-              {pageItems.map(({ item, n }) => (
-                <StreamCard
-                  key={String(item.id)}
-                  item={item}
-                  n={n}
-                  active={activeId === String(item.id)}
-                  token={token}
-                  watchedUntil={watched[String(item.id)]}
-                  seconds={item.duration ?? durations[String(item.id)]}
-                  resumeRatio={progressFraction(progress[String(item.id)])}
-                  onSelect={onSelect}
-                />
-              ))}
+              {pageItems.map(({ item, n }) => {
+                const id = String(item.id);
+                return (
+                  <StreamCard
+                    key={id}
+                    item={item}
+                    n={n}
+                    active={activeId === id}
+                    token={token}
+                    watchedUntil={watched[id]}
+                    seconds={item.duration ?? durations[id]}
+                    resumeRatio={progressFraction(progress[id])}
+                    isSaved={Boolean(favorites[id])}
+                    onSelect={onSelect}
+                    onToggleFavorite={onToggleFavorite}
+                  />
+                );
+              })}
             </ul>
             {currentPage < pageCount && (
               <div ref={sentinelRef} className="list__sentinel" role="status" aria-label="Loading more streams as you scroll" />

@@ -1,13 +1,15 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState, type PointerEvent } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 import { formatDuration, type Durations } from "../lib/durations";
-import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
+import type { Favorites } from "../lib/favorites";
 import { progressFraction, type ProgressMap } from "../lib/progress";
 import type { Watched } from "../lib/watched";
+import { useCardPreviewGesture } from "../hooks/useCardPreviewGesture";
 import { FilmIcon } from "./Brand";
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, EyeIcon, PlayIcon } from "./Icons";
+import CardLivePreview from "./CardLivePreview";
+import { BookmarkIcon, ChevronLeftIcon, ChevronRightIcon, CloseIcon, EyeIcon, PlayIcon } from "./Icons";
 
 interface Props {
   items: StreamItem[];
@@ -15,8 +17,10 @@ interface Props {
   durations?: Durations;
   watched?: Watched;
   progress?: ProgressMap;
+  favorites?: Favorites;
   loading?: boolean;
   onPlay: (item: StreamItem) => void;
+  onToggleFavorite?: (id: string) => void;
 }
 
 function formatAddedDate(value?: string): string {
@@ -32,73 +36,56 @@ function NewVideoCard({
   duration,
   isWatched,
   resumeRatio,
+  isSaved,
   onPlay,
+  onToggleFavorite,
 }: {
   item: StreamItem;
   token: string;
   duration?: number;
   isWatched: boolean;
   resumeRatio: number;
+  isSaved: boolean;
   onPlay: (item: StreamItem) => void;
+  onToggleFavorite?: (id: string) => void;
 }) {
+  const id = String(item.id);
+  const cardRef = useRef<HTMLElement>(null);
   const [imgFailed, setImgFailed] = useState(false);
-  const [frames, setFrames] = useState<FrameSet | null>(null);
-  const [previewing, setPreviewing] = useState(false);
-  const [previewMessage, setPreviewMessage] = useState("");
-  const [frameIndex, setFrameIndex] = useState(0);
-  const previewRequest = useRef(0);
+  const {
+    previewing,
+    holding,
+    note,
+    startPreview,
+    stopPreview,
+    shouldIgnoreClick,
+    handleUnavailable,
+    gestureProps,
+  } = useCardPreviewGesture(`recent-${id}`, cardRef);
+
   const title = item.title || `Stream ${item.id}`;
   const formattedDuration = formatDuration(duration);
   const formattedDate = formatAddedDate(item.created_at);
 
   useEffect(() => setImgFailed(false), [item.thumb]);
-
-  useEffect(() => {
-    if (!previewing || !frames || frames.frames.length < 2) return;
-    const timer = setInterval(() => setFrameIndex((index) => (index + 1) % frames.frames.length), 850);
-    return () => clearInterval(timer);
-  }, [previewing, frames]);
-
-  async function showPreview() {
-    const request = ++previewRequest.current;
-    setPreviewMessage("");
-    const cached = frames ?? (await readCachedFrames(String(item.id)));
-    if (request !== previewRequest.current) return;
-    if (!cached?.frames.length) {
-      setPreviewing(false);
-      setPreviewMessage("Play once to enable scene preview.");
-      return;
-    }
-    setFrames(cached);
-    setFrameIndex(0);
-    setPreviewing(true);
-  }
-
-  function hidePreview() {
-    previewRequest.current++;
-    setPreviewing(false);
-    setPreviewMessage("");
-  }
-
-  function handlePointerEnter(event: PointerEvent<HTMLElement>) {
-    if (event.pointerType === "mouse") void showPreview();
-  }
-
-  function handlePointerLeave(event: PointerEvent<HTMLElement>) {
-    if (event.pointerType === "mouse") hidePreview();
-  }
-
   const src = item.thumb && !imgFailed ? withToken(item.thumb, token) : null;
 
   return (
-    <article className="rail-card" role="listitem" onPointerEnter={handlePointerEnter} onPointerLeave={handlePointerLeave}>
+    <article
+      ref={cardRef}
+      className={"rail-card" + (holding ? " card--holding" : "") + (previewing ? " card--previewing" : "")}
+      role="listitem"
+      {...gestureProps}
+    >
       <button
         type="button"
         className="rail-card__select"
         aria-label={`Play ${title}`}
-        onClick={() => onPlay(item)}
-        onFocus={() => void showPreview()}
-        onBlur={hidePreview}
+        onClick={() => {
+          if (shouldIgnoreClick()) return;
+          stopPreview();
+          onPlay(item);
+        }}
       >
         <span className="media-stage">
           {src ? (
@@ -116,25 +103,31 @@ function NewVideoCard({
               <FilmIcon size={28} />
             </span>
           )}
-          {previewing && frames?.frames.length ? (
-            // eslint-disable-next-line @next/next/no-img-element
-            <img className="media-stage__frame" src={frames.frames[frameIndex]} alt="" />
-          ) : null}
-          <span className="media-stage__badges">
-            {item.label && <span className="pill-badge pill-badge--accent">{item.label}</span>}
-            {item.resolution && <span className="pill-badge">{item.resolution}</span>}
-          </span>
-          {formattedDuration && <span className="duration duration--overlay">{formattedDuration}</span>}
-          <span className="media-stage__play" aria-hidden="true">
-            <PlayIcon size={20} />
-          </span>
-          {resumeRatio > 0 ? (
-            <span className="media-stage__progress" aria-hidden="true">
-              <span style={{ width: `${Math.round(resumeRatio * 100)}%` }} />
+
+          {previewing && (
+            <CardLivePreview item={item} token={token} durationHint={duration} onUnavailable={handleUnavailable} />
+          )}
+
+          {!previewing && (
+            <span className="media-stage__badges">
+              {item.label && <span className="pill-badge pill-badge--accent">{item.label}</span>}
+              {item.resolution && <span className="pill-badge">{item.resolution}</span>}
             </span>
-          ) : isWatched ? (
-            <span className="media-stage__watched-bar" aria-hidden="true" />
-          ) : null}
+          )}
+          {!previewing && formattedDuration && <span className="duration duration--overlay">{formattedDuration}</span>}
+          {!previewing && (
+            <span className="media-stage__play" aria-hidden="true">
+              <PlayIcon size={20} />
+            </span>
+          )}
+          {!previewing &&
+            (resumeRatio > 0 ? (
+              <span className="media-stage__progress" aria-hidden="true">
+                <span style={{ width: `${Math.round(resumeRatio * 100)}%` }} />
+              </span>
+            ) : isWatched ? (
+              <span className="media-stage__watched-bar" aria-hidden="true" />
+            ) : null)}
         </span>
 
         <span className="rail-card__body">
@@ -146,27 +139,52 @@ function NewVideoCard({
         </span>
       </button>
 
-      <button
-        type="button"
-        className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
-        aria-label={`${previewing ? "Stop" : "Show"} preview for ${title}`}
-        aria-pressed={previewing}
-        onClick={() => (previewing ? hidePreview() : void showPreview())}
-      >
-        {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
-        <span>{previewing ? "Stop" : "Preview"}</span>
-      </button>
+      <div className="card-actions" data-card-action="group">
+        {onToggleFavorite && (
+          <button
+            type="button"
+            data-card-action="favorite"
+            className={"card-icon-btn" + (isSaved ? " card-icon-btn--saved" : "")}
+            aria-label={isSaved ? `Remove ${title} from My List` : `Save ${title} to My List`}
+            aria-pressed={isSaved}
+            onClick={() => onToggleFavorite(id)}
+          >
+            <BookmarkIcon size={13} filled={isSaved} />
+          </button>
+        )}
+        <button
+          type="button"
+          data-card-action="preview"
+          className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
+          aria-label={`${previewing ? "Stop" : "Play"} live preview for ${title}`}
+          aria-pressed={previewing}
+          onClick={() => (previewing ? stopPreview() : startPreview())}
+        >
+          {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
+          <span>{previewing ? "Stop" : "Preview"}</span>
+        </button>
+      </div>
 
-      {previewMessage && (
+      {note && (
         <span className="card-toast" role="status">
-          {previewMessage}
+          {note}
         </span>
       )}
     </article>
   );
 }
 
-export default function NewVideos({ items, token, durations = {}, watched = {}, progress = {}, loading = false, onPlay }: Props) {
+export default function NewVideos({
+  items,
+  token,
+  durations = {},
+  watched = {},
+  progress = {},
+  favorites = {},
+  loading = false,
+  onPlay,
+  onToggleFavorite,
+}: Props) {
   const trackRef = useRef<HTMLDivElement>(null);
   const latest = useMemo(
     () =>
@@ -237,7 +255,9 @@ export default function NewVideos({ items, token, durations = {}, watched = {}, 
               duration={item.duration ?? durations[id]}
               isWatched={Boolean(watched[id])}
               resumeRatio={progressFraction(progress[id])}
+              isSaved={Boolean(favorites[id])}
               onPlay={onPlay}
+              onToggleFavorite={onToggleFavorite}
             />
           );
         })}

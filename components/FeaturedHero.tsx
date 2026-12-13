@@ -3,18 +3,30 @@
 import { useEffect, useState, type FocusEvent, type PointerEvent } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 import { formatDuration, type Durations } from "../lib/durations";
-import { ChevronLeftIcon, ChevronRightIcon, GridIcon, PauseIcon, PlayIcon } from "./Icons";
+import type { Favorites } from "../lib/favorites";
+import { BookmarkIcon, ChevronLeftIcon, ChevronRightIcon, GridIcon, PauseIcon, PlayIcon } from "./Icons";
 
 interface Props {
   items: StreamItem[];
   token: string;
   durations?: Durations;
+  favorites?: Favorites;
   loading?: boolean;
   onPlay: (item: StreamItem) => void;
   onBrowse: () => void;
+  onToggleFavorite?: (id: string) => void;
 }
 
-export default function FeaturedHero({ items, token, durations = {}, loading = false, onPlay, onBrowse }: Props) {
+export default function FeaturedHero({
+  items,
+  token,
+  durations = {},
+  favorites = {},
+  loading = false,
+  onPlay,
+  onBrowse,
+  onToggleFavorite,
+}: Props) {
   const featured = items.slice(0, 5);
   const [index, setIndex] = useState(0);
   const [imageFailed, setImageFailed] = useState(false);
@@ -170,6 +182,17 @@ export default function FeaturedHero({ items, token, durations = {}, loading = f
                 <button type="button" className="hero__play" onClick={() => onPlay(item)}>
                   <PlayIcon size={18} />
                   <span>Play Now</span>
+                </button>
+              )}
+              {item && onToggleFavorite && (
+                <button
+                  type="button"
+                  className={"hero__browse" + (favorites[String(item.id)] ? " hero__browse--saved" : "")}
+                  aria-pressed={Boolean(favorites[String(item.id)])}
+                  onClick={() => onToggleFavorite(String(item.id))}
+                >
+                  <BookmarkIcon size={17} filled={Boolean(favorites[String(item.id)])} />
+                  <span>{favorites[String(item.id)] ? "In My List" : "My List"}</span>
                 </button>
               )}
               <button type="button" className="hero__browse" onClick={onBrowse}>

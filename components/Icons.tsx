@@ -266,3 +266,23 @@ export function AlertIcon({ size = 18, ...props }: IconProps) {
     </StrokeIcon>
   );
 }
+
+export function BookmarkIcon({ size = 16, filled = false, ...props }: IconProps & { filled?: boolean }) {
+  return (
+    <StrokeIcon size={size} {...props}>
+      <path
+        d="M6.5 4h11a1 1 0 0 1 1 1v15.5l-6.5-4.2-6.5 4.2V5a1 1 0 0 1 1-1Z"
+        fill={filled ? "currentColor" : "none"}
+      />
+    </StrokeIcon>
+  );
+}
+
+export function KeyboardIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <StrokeIcon size={size} {...props}>
+      <rect x="2.5" y="5.5" width="19" height="13" rx="2.2" />
+      <path d="M6.5 9.5h.01M10 9.5h.01M13.5 9.5h.01M17 9.5h.01M7.5 14.5h9" />
+    </StrokeIcon>
+  );
+}

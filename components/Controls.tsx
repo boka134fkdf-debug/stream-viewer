@@ -58,12 +58,17 @@ export default function Controls({ videoRef, frameRef, frames, title, onNext, th
   const [scrub, setScrub] = useState<number | null>(null);
   const [hover, setHover] = useState<number | null>(null);
   const [seekFlash, setSeekFlash] = useState<{ side: "left" | "right"; delta: number; seq: number } | null>(null);
+  const [boosting, setBoosting] = useState(false);
   const lastTapRef = useRef<{ time: number; side: "left" | "center" | "right" }>({ time: 0, side: "center" });
   const flashTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const boostTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const boostActiveRef = useRef(false);
+  const preBoostRateRef = useRef(1);
 
   useEffect(
     () => () => {
       if (flashTimerRef.current) clearTimeout(flashTimerRef.current);
+      if (boostTimerRef.current) clearTimeout(boostTimerRef.current);
     },
     []
   );
@@ -260,7 +265,44 @@ export default function Controls({ videoRef, frameRef, frames, title, onNext, th
   const trackW = trackRef.current?.clientWidth ?? 0;
   const previewLeft = shown === null ? 0 : clamp(shown * trackW, PREVIEW_W / 2, Math.max(PREVIEW_W / 2, trackW - PREVIEW_W / 2));
 
+  const endBoost = useCallback(() => {
+    if (boostTimerRef.current) {
+      clearTimeout(boostTimerRef.current);
+      boostTimerRef.current = null;
+    }
+    if (boostActiveRef.current) {
+      boostActiveRef.current = false;
+      setBoosting(false);
+      const v = videoRef.current;
+      if (v) v.playbackRate = preBoostRateRef.current;
+    }
+  }, [videoRef]);
+
+  const handleTapDown = (e: RPointerEvent<HTMLDivElement>) => {
+    if (e.button > 0) return;
+    const v = videoRef.current;
+    if (!v || v.paused) return;
+    if (boostTimerRef.current) clearTimeout(boostTimerRef.current);
+    boostTimerRef.current = setTimeout(() => {
+      const vid = videoRef.current;
+      if (!vid || vid.paused) return;
+      preBoostRateRef.current = vid.playbackRate || 1;
+      vid.playbackRate = 2;
+      boostActiveRef.current = true;
+      setBoosting(true);
+      try {
+        navigator.vibrate?.(10);
+      } catch {}
+    }, 380);
+  };
+
   const handleTapArea = (e: RPointerEvent<HTMLDivElement>) => {
+    if (boostActiveRef.current) {
+      endBoost();
+      return;
+    }
+    endBoost();
+
     const rect = e.currentTarget.getBoundingClientRect();
     const relX = rect.width ? (e.clientX - rect.left) / rect.width : 0.5;
     const side: "left" | "center" | "right" = relX < 0.3 ? "left" : relX > 0.7 ? "right" : "center";
@@ -292,7 +334,21 @@ export default function Controls({ videoRef, frameRef, frames, title, onNext, th
       className={"ctl" + (visible ? "" : " ctl--hidden")}
       onPointerMove={(e) => e.pointerType === "mouse" && poke()}
     >
-      <div className="ctl__tap" onPointerUp={handleTapArea} onDoubleClick={fullscreen} />
+      <div
+        className="ctl__tap"
+        onPointerDown={handleTapDown}
+        onPointerUp={handleTapArea}
+        onPointerCancel={endBoost}
+        onPointerLeave={endBoost}
+        onDoubleClick={fullscreen}
+        onContextMenu={(e) => boosting && e.preventDefault()}
+      />
+
+      {boosting && (
+        <div className="speed-boost-pill" role="status" aria-live="polite">
+          2× Speed
+        </div>
+      )}
 
       {seekFlash && (
         <div key={seekFlash.seq} className={`seek-flash seek-flash--${seekFlash.side}`} aria-hidden="true">

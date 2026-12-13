@@ -5,7 +5,7 @@ import type { PlayerState } from "../hooks/usePlayer";
 import { vlcLink } from "../lib/api";
 import type { FrameSet } from "../lib/hlsFrames";
 import Controls from "./Controls";
-import { AlertIcon, CheckIcon, CopyIcon, ExternalLinkIcon, NextTrackIcon, PlayIcon, RefreshIcon } from "./Icons";
+import { AlertIcon, BookmarkIcon, CheckIcon, CopyIcon, ExternalLinkIcon, KeyboardIcon, NextTrackIcon, PlayIcon, RefreshIcon } from "./Icons";
 
 interface Props {
   videoRef: RefObject<HTMLVideoElement | null>;
@@ -15,6 +15,8 @@ interface Props {
   resolution?: string;
   duration?: string;
   nextTitle?: string;
+  isSaved?: boolean;
+  onToggleFavorite?: () => void;
   frames?: FrameSet | null;
   theater?: boolean;
   onToggleTheater?: () => void;
@@ -34,6 +36,8 @@ export default function Player({
   resolution,
   duration,
   nextTitle,
+  isSaved = false,
+  onToggleFavorite,
   frames,
   theater = false,
   onToggleTheater,
@@ -46,6 +50,7 @@ export default function Player({
   const { phase, message, engine, needsTap, ended } = state;
   const frameRef = useRef<HTMLDivElement>(null);
   const [debug, setDebug] = useState<string | null>(null);
+  const [showShortcuts, setShowShortcuts] = useState(false);
   const [copied, setCopied] = useState(false);
   const [linkCopied, setLinkCopied] = useState(false);
   const [countdown, setCountdown] = useState<number | null>(null);
@@ -251,6 +256,17 @@ export default function Player({
         </div>
 
         <div className="player__info-actions">
+          {onToggleFavorite && (
+            <button
+              type="button"
+              className={"btn btn--sm " + (isSaved ? "btn--saved" : "btn--ghost")}
+              aria-pressed={isSaved}
+              onClick={onToggleFavorite}
+            >
+              <BookmarkIcon size={15} filled={isSaved} />
+              <span>{isSaved ? "Saved" : "My List"}</span>
+            </button>
+          )}
           {externalUrl && (
             <>
               <a className="btn btn--sm btn--ghost" href={vlcLink(externalUrl)} title="Open stream in VLC">
@@ -263,11 +279,33 @@ export default function Player({
               </button>
             </>
           )}
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost player__shortcuts-btn"
+            aria-expanded={showShortcuts}
+            onClick={() => setShowShortcuts((v) => !v)}
+            title="Keyboard shortcuts & gestures"
+          >
+            <KeyboardIcon size={15} />
+            <span>Shortcuts</span>
+          </button>
           <button type="button" className="btn btn--sm btn--ghost" onClick={toggleDebug} aria-expanded={Boolean(debug)}>
             <span>{debug ? "Hide debug" : copied ? "Copied" : "Diagnostics"}</span>
           </button>
         </div>
       </div>
+
+      {showShortcuts && (
+        <div className="shortcuts-bar" role="region" aria-label="Player shortcuts">
+          <span><kbd>Space</kbd> / <kbd>K</kbd> Play & pause</span>
+          <span><kbd>J</kbd> / <kbd>L</kbd> Seek ±10s</span>
+          <span><kbd>M</kbd> Mute</span>
+          <span><kbd>F</kbd> Fullscreen</span>
+          <span><kbd>T</kbd> Theater</span>
+          <span><strong>Hold video</strong> 2× speed</span>
+          <span><strong>Double-tap edges</strong> ±10s</span>
+        </div>
+      )}
 
       {debug && <pre className="debug">{debug}</pre>}
     </section>

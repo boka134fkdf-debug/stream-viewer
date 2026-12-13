@@ -6,6 +6,7 @@ import { API_BASE, apiFetch, AuthError, proxyPath, vlcLink, withToken, type Stre
 import { formatDuration, loadDurations, saveDuration, type Durations } from "../lib/durations";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { loadWatched, markWatched, type Watched } from "../lib/watched";
+import { loadFavorites, toggleFavorite, type Favorites } from "../lib/favorites";
 import { clearProgress, loadProgress, saveProgress, type ProgressMap } from "../lib/progress";
 import { isUhd } from "../lib/device";
 import { loadHls } from "../lib/hls";
@@ -17,6 +18,7 @@ import { ArrowLeftIcon, CloseIcon, LockIcon, SearchIcon } from "./Icons";
 import ThemeSwitcher from "./ThemeSwitcher";
 import StreamList, { type ListState } from "./StreamList";
 import FeaturedHero from "./FeaturedHero";
+import ContinueWatching from "./ContinueWatching";
 import NewVideos from "./NewVideos";
 import BottomNav from "./BottomNav";
 import PlayerPlaylist from "./PlayerPlaylist";
@@ -139,6 +141,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
 
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   const [watched, setWatched] = useState<Watched>({});
+  const [favorites, setFavorites] = useState<Favorites>({});
   const [progressMap, setProgressMap] = useState<ProgressMap>({});
   const progressRef = useRef<ProgressMap>({});
   progressRef.current = progressMap;
@@ -155,10 +158,19 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   useEffect(() => {
     setSettings(loadSettings());
     setWatched(loadWatched());
+    setFavorites(loadFavorites());
     setProgressMap(loadProgress());
     // Warm up the hls.js chunk early on the watch screen so playback starts immediately.
     if (screen === "player") void loadHls();
   }, [screen]);
+
+  const handleToggleFavorite = useCallback((id: string) => {
+    setFavorites(toggleFavorite(id));
+  }, []);
+
+  const handleDismissContinue = useCallback((id: string) => {
+    setProgressMap(clearProgress(id));
+  }, []);
 
   useEffect(() => {
     if (!pageBlocking) return;
@@ -761,9 +773,18 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               items={items}
               token={token}
               durations={durations}
+              favorites={favorites}
               loading={listState === "loading"}
               onPlay={openPlayer}
               onBrowse={browseStreams}
+              onToggleFavorite={handleToggleFavorite}
+            />
+            <ContinueWatching
+              items={items}
+              token={token}
+              progress={progressMap}
+              onPlay={openPlayer}
+              onDismiss={handleDismissContinue}
             />
             <NewVideos
               items={items}
@@ -771,8 +792,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               durations={durations}
               watched={watched}
               progress={progressMap}
+              favorites={favorites}
               loading={listState === "loading"}
               onPlay={openPlayer}
+              onToggleFavorite={handleToggleFavorite}
             />
           </>
         )}
@@ -814,6 +837,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   badge={active?.label || active?.resolution || "IDLE"}
                   resolution={active?.resolution}
                   nextTitle={activeIndex >= 0 && activeIndex < items.length - 1 ? items[activeIndex + 1]?.title || `Stream ${activeIndex + 2}` : undefined}
+                  isSaved={active ? Boolean(favorites[String(active.id)]) : false}
+                  onToggleFavorite={active ? () => handleToggleFavorite(String(active.id)) : undefined}
                   theater={theater}
                   onToggleTheater={() => setTheater((t) => !t)}
                   onRetry={() => active && void select(active)}
@@ -841,8 +866,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               watched={watched}
               durations={durations}
               progress={progressMap}
+              favorites={favorites}
               activeId={active ? String(active.id) : null}
               onSelect={openPlayer}
+              onToggleFavorite={handleToggleFavorite}
               onReload={loadStreams}
             />
           )}
