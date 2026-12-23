@@ -38,6 +38,7 @@ import asyncio
 import os
 import re
 import sys
+import time
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
 
@@ -247,10 +248,18 @@ def parse_playlist(text: str, base_url: str) -> tuple[list[str], list[str]]:
     return segments, variants
 
 
+EXTINF_RE = re.compile(r"#EXTINF:([0-9.]+)")
+
+
+def parse_duration(text: str) -> float | None:
+    total = sum(float(x) for x in EXTINF_RE.findall(text))
+    return total or None
+
+
 async def collect_segments(
     client: httpx.AsyncClient, child_url: str, referer: str | None
-) -> tuple[str, list[str]]:
-    """Fetch the playlist (following a master -> media hop if needed)."""
+) -> tuple[str, list[str], float | None]:
+    """Fetch the playlist (following a master -> media hop if needed) and compute duration in one pass."""
     headers = {"Referer": referer} if referer else {}
     current_url = child_url
 
@@ -258,7 +267,7 @@ async def collect_segments(
         resp = await request_with_retry(client, "GET", current_url, headers=headers)
         segments, variants = parse_playlist(resp.text, str(resp.url))
         if segments:
-            return current_url, segments
+            return current_url, segments, parse_duration(resp.text)
         if variants:
             current_url = variants[0]
             continue
@@ -267,18 +276,25 @@ async def collect_segments(
     raise RuntimeError("Playlist has no segments")
 
 
-EXTINF_RE = re.compile(r"#EXTINF:([0-9.]+)")
-
-
 async def fetch_duration(client: httpx.AsyncClient, playlist_url: str, referer: str | None) -> float | None:
     """Total length in seconds = sum of every #EXTINF in the media playlist."""
     try:
         headers = {"Referer": referer} if referer else {}
         resp = await request_with_retry(client, "GET", playlist_url, headers=headers)
-        total = sum(float(x) for x in EXTINF_RE.findall(resp.text))
-        return total or None
+        return parse_duration(resp.text)
     except Exception:  # noqa: BLE001
         return None
+
+
+def extract_thumbnail_from_html(html: str, base_url: str) -> str | None:
+    """Extract og:image / twitter:image from already-fetched HTML without an extra HTTP request."""
+    if not html:
+        return None
+    for tag in OG_IMAGE_RE.findall(html[:200_000]):
+        m = CONTENT_RE.search(tag)
+        if m:
+            return urljoin(base_url, m.group(1).replace("&amp;", "&"))
+    return None
 
 
 async def find_thumbnail(client: httpx.AsyncClient, page_url: str) -> str | None:
@@ -287,10 +303,7 @@ async def find_thumbnail(client: httpx.AsyncClient, page_url: str) -> str | None
         resp = await client.get(page_url, headers={"Accept": "text/html"})
         if resp.status_code != 200:
             return None
-        for tag in OG_IMAGE_RE.findall(resp.text[:200_000]):
-            m = CONTENT_RE.search(tag)
-            if m:
-                return urljoin(str(resp.url), m.group(1).replace("&amp;", "&"))
+        return extract_thumbnail_from_html(resp.text, str(resp.url))
     except Exception:  # noqa: BLE001
         pass
     return None
@@ -299,17 +312,31 @@ async def find_thumbnail(client: httpx.AsyncClient, page_url: str) -> str | None
 # --------------------------------------------------------------------------- #
 # Codec check (AV1 needs a hardware decoder that most phones do not have)
 # --------------------------------------------------------------------------- #
+def codec_from_declaration(codecs: str) -> str:
+    """Infer codec from an #EXT-X-STREAM-INF CODECS="..." attribute without a network request."""
+    c = (codecs or "").lower()
+    if "av01" in c:
+        return "av1"
+    if "hvc1" in c or "hev1" in c:
+        return "hevc"
+    if "avc1" in c or "avc3" in c:
+        return "avc"
+    return "unknown"
+
+
 async def sniff_codec(client: httpx.AsyncClient, init_url: str, referer: str | None) -> str:
     """
-    Look inside the fMP4 init segment (first entry from EXT-X-MAP) and return
-    "av1", "hevc", "avc" or "unknown". MPEG-TS segments have no codec box -> "unknown".
+    Look inside the first 64 KB of the fMP4 init segment (first entry from EXT-X-MAP)
+    and return "av1", "hevc", "avc" or "unknown". MPEG-TS segments have no codec box -> "unknown".
     """
-    headers = {"Referer": referer} if referer else {}
+    headers = {"Range": "bytes=0-65535"}
+    if referer:
+        headers["Referer"] = referer
     try:
         resp = await request_with_retry(client, "GET", init_url, headers=headers)
     except Exception:  # noqa: BLE001
         return "unknown"
-    data = resp.content[:262144]
+    data = resp.content[:65536]
     if b"av01" in data or b"av1C" in data:
         return "av1"
     if b"hvc1" in data or b"hev1" in data:
@@ -341,21 +368,23 @@ async def pick_playable(
     avoid_av1: bool,
     handler=None,
     label: str = "",
-) -> tuple[str, list[str], str]:
+    duration: float | None = None,
+) -> tuple[str, list[str], str, float | None]:
     """
     If the chosen variant is AV1, look for another variant (closest resolution first)
     that is not. If all variants from the first master playlist are AV1, also probe
     remaining candidate master playlists and a desktop Safari 16 UA (no AV1 support)
-    to coax H.264/HEVC from UA-negotiating CDNs. Returns (playlist_url, segments, codec).
+    to coax H.264/HEVC from UA-negotiating CDNs. Returns (playlist_url, segments, codec, duration).
     """
-    codec = await sniff_codec(client, segments[0], page_url)
+    declared = codec_from_declaration(str(chosen.get("codecs") or ""))
+    codec = declared if declared != "unknown" else await sniff_codec(client, segments[0], page_url)
     if codec != "av1" or not avoid_av1:
-        return playlist_url, segments, codec
+        return playlist_url, segments, codec, duration
 
     want = _variant_height(chosen)
     tried_urls: set[str] = {chosen.get("child_url") or "", playlist_url}
 
-    async def _try_pool(pool: list[dict]) -> tuple[str, list[str], str] | None:
+    async def _try_pool(pool: list[dict]) -> tuple[str, list[str], str, float | None] | None:
         candidates = [
             v for v in pool
             if v.get("child_url")
@@ -366,13 +395,14 @@ async def pick_playable(
         for v in candidates:
             tried_urls.add(v["child_url"])
             try:
-                alt_url, alt_segments = await collect_segments(client, v["child_url"], page_url)
+                alt_url, alt_segments, alt_duration = await collect_segments(client, v["child_url"], page_url)
             except Exception:  # noqa: BLE001
                 continue
-            alt_codec = await sniff_codec(client, alt_segments[0], page_url)
+            alt_declared = codec_from_declaration(str(v.get("codecs") or ""))
+            alt_codec = alt_declared if alt_declared != "unknown" else await sniff_codec(client, alt_segments[0], page_url)
             if alt_codec != "av1":
                 print(f"       AV1 variant replaced by {alt_codec} ({v.get('resolution') or _variant_height(v)})")
-                return alt_url, alt_segments, alt_codec
+                return alt_url, alt_segments, alt_codec, alt_duration
         return None
 
     found = await _try_pool(variants)
@@ -400,7 +430,7 @@ async def pick_playable(
         f"       WARNING: only AV1 is available for this stream "
         f"(checked {len(tried_urls)} variant(s), {extra_masters_checked} master(s); will not play on older iPhones)"
     )
-    return playlist_url, segments, codec
+    return playlist_url, segments, codec, duration
 
 
 # --------------------------------------------------------------------------- #
@@ -527,13 +557,24 @@ async def sync_one(
             if not variant or not variant.get("child_url"):
                 raise RuntimeError(f"No variant found for {label}")
 
-            playlist_url, segments = await collect_segments(client, variant["child_url"], page_url)
-            playlist_url, segments, codec = await pick_playable(
-                client, variants, variant, playlist_url, segments, page_url, avoid_av1, handler=handler, label=label
+            playlist_url, segments, duration = await collect_segments(client, variant["child_url"], page_url)
+            playlist_url, segments, codec, duration = await pick_playable(
+                client, variants, variant, playlist_url, segments, page_url, avoid_av1,
+                handler=handler, label=label, duration=duration,
             )
 
-            duration = await fetch_duration(client, playlist_url, page_url)
-            thumb = await find_thumbnail(client, page_url)
+            # Reuse HTML already fetched during scraping (avoids a duplicate page download per stream).
+            cached_html = getattr(handler, "last_html", None)
+            cached_url = getattr(handler, "last_html_url", None) or page_url
+            thumb = extract_thumbnail_from_html(cached_html, cached_url) if cached_html else None
+            if not thumb:
+                existing_thumb = (
+                    item.get("thumbnail_url")
+                    or item.get("thumbnailUrl")
+                    or (item.get("segments") or {}).get("thumbnailUrl")
+                )
+                if not existing_thumb:
+                    thumb = await find_thumbnail(client, page_url)
             enc_thumb = encrypt_url(thumb) if thumb else None
 
             enc_segment_url = encrypt_url(playlist_url)
@@ -555,6 +596,22 @@ async def sync_one(
 # --------------------------------------------------------------------------- #
 # Main
 # --------------------------------------------------------------------------- #
+PROGRESS_INTERVAL_SEC = 2.0
+
+
+def apply_shard(items: list[dict], shard: str | None) -> list[dict]:
+    """Slice items deterministically across parallel runners using `INDEX/TOTAL` (0-based)."""
+    if not shard:
+        return items
+    parts = shard.strip().split("/")
+    if len(parts) != 2 or not parts[0].isdigit() or not parts[1].isdigit():
+        raise ValueError(f"Invalid --shard value '{shard}'. Expected INDEX/TOTAL (e.g. 0/4).")
+    idx, total = int(parts[0]), int(parts[1])
+    if total < 1 or idx < 0 or idx >= total:
+        raise ValueError(f"Invalid --shard range '{shard}'. Expected 0 <= INDEX < TOTAL.")
+    return [item for i, item in enumerate(items) if i % total == idx]
+
+
 async def main(
     api_base_url: str,
     concurrency: int,
@@ -562,16 +619,26 @@ async def main(
     dry_run: bool,
     avoid_av1: bool = True,
     retry_attempt: int = SYNC_RETRY_ATTEMPT,
+    shard: str | None = None,
 ) -> int:
+    limits = httpx.Limits(
+        max_connections=max(30, concurrency * 3),
+        max_keepalive_connections=max(20, concurrency * 2),
+    )
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT},
         follow_redirects=True,
         timeout=30.0,
+        limits=limits,
     ) as client:
         print("Loading stream list...")
         items = await fetch_all_streams(api_base_url, client)
         if only_id:
             items = [x for x in items if str(x.get("id")) == only_id]
+        elif shard:
+            total_before = len(items)
+            items = apply_shard(items, shard)
+            print(f"Shard {shard}: selected {len(items)} of {total_before} stream(s).")
         print(f"Found {len(items)} stream(s). Syncing with concurrency={concurrency}...")
 
         if items and await preflight_first_stream(client, items[0], retry_attempt):
@@ -594,20 +661,25 @@ async def main(
             for item in items
         ]
         results: list[SyncResult] = []
+        last_report = time.monotonic()
         for task in asyncio.as_completed(tasks):
             results.append(await task)
             completed = len(results)
-            failed = sum(1 for result in results if not result.ok)
-            await report_sync_progress(
-                client,
-                "running",
-                completed=completed,
-                total=len(items),
-                failed=failed,
-                message=f"Processed {completed} of {len(items)} stream(s).",
-                scope=scope,
-                stream_id=only_id,
-            )
+            now = time.monotonic()
+            # Throttle progress callbacks to ~every 2s so 1K+ streams don't flood the Worker.
+            if completed == len(items) or (now - last_report) >= PROGRESS_INTERVAL_SEC:
+                last_report = now
+                failed = sum(1 for result in results if not result.ok)
+                await report_sync_progress(
+                    client,
+                    "running",
+                    completed=completed,
+                    total=len(items),
+                    failed=failed,
+                    message=f"Processed {completed} of {len(items)} stream(s).",
+                    scope=scope,
+                    stream_id=only_id,
+                )
 
         summary = Summary(list(results))
         print(f"\nDone. success={summary.success} failed={summary.failed}")
@@ -631,8 +703,9 @@ async def main(
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Sync stream segments to the API")
-    parser.add_argument("--concurrency", type=int, default=5, help="parallel streams (default 5)")
+    parser.add_argument("--concurrency", type=int, default=12, help="parallel streams (default 12)")
     parser.add_argument("--id", dest="only_id", default=None, help="sync a single stream id")
+    parser.add_argument("--shard", default=None, help="slice streams across runners as INDEX/TOTAL (e.g. 0/4)")
     parser.add_argument("--dry-run", action="store_true", help="scrape and encrypt but don't call the API")
     parser.add_argument("--allow-av1", action="store_true", help="keep AV1 variants even when another codec exists")
     args = parser.parse_args()
@@ -646,6 +719,7 @@ if __name__ == "__main__":
                     args.only_id,
                     args.dry_run,
                     not args.allow_av1,
+                    shard=args.shard,
                 )
             )
         )

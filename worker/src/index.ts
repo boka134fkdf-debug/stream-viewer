@@ -78,19 +78,28 @@ function invalidateStreamsCache() {
   streamsCache = null;
 }
 
+const PAGE_SIZE = 100;
+const MAX_STREAM_PAGES = 20;
+
 async function fetchStreamItems(env: Env, forceRefresh = false): Promise<any[]> {
   const base = env.STREAM_API_BASE_URL.replace(/\/$/, "");
   if (!forceRefresh && streamsCache && streamsCache.base === base && Date.now() - streamsCache.at < STREAM_CACHE_TTL_MS) {
     return streamsCache.items;
   }
-  const res = await fetch(`${base}/streams?page=1&page_size=100`, {
-    headers: { "User-Agent": UA },
-  });
-  if (!res.ok) throw new Error(`Upstream list failed: ${res.status}`);
-  const payload: any = await res.json();
-  const items = Array.isArray(payload) ? payload : payload?.items ?? [];
-  streamsCache = { base, at: Date.now(), items };
-  return items;
+  const allItems: any[] = [];
+  for (let page = 1; page <= MAX_STREAM_PAGES; page++) {
+    const res = await fetch(`${base}/streams?page=${page}&page_size=${PAGE_SIZE}`, {
+      headers: { "User-Agent": UA },
+    });
+    if (!res.ok) throw new Error(`Upstream list failed: ${res.status}`);
+    const payload: any = await res.json();
+    const batch = Array.isArray(payload) ? payload : payload?.items ?? [];
+    if (!Array.isArray(batch) || batch.length === 0) break;
+    allItems.push(...batch);
+    if (batch.length < PAGE_SIZE) break;
+  }
+  streamsCache = { base, at: Date.now(), items: allItems };
+  return allItems;
 }
 
 interface ParsedSegment {

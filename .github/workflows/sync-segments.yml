@@ -16,6 +16,14 @@ on:
         description: "Keep AV1 variants even when H.264/HEVC exists"
         type: boolean
         default: false
+      concurrency:
+        description: "Parallel streams per runner (recommended 10-15)"
+        type: number
+        default: 12
+      shard:
+        description: "Optional shard slice INDEX/TOTAL (e.g. 0/4) for 1K+ streams"
+        required: false
+        default: ""
       retry_attempt:
         description: "Internal first-stream preflight retry count"
         type: number
@@ -70,13 +78,16 @@ jobs:
           STREAM_ID: ${{ inputs.stream_id }}
           DRY_RUN: ${{ inputs.dry_run }}
           ALLOW_AV1: ${{ inputs.allow_av1 }}
+          SYNC_CONCURRENCY: ${{ inputs.concurrency }}
+          SYNC_SHARD: ${{ inputs.shard }}
           SYNC_RETRY_ATTEMPT: ${{ inputs.retry_attempt }}
           GITHUB_RUN_ID: ${{ github.run_id }}
           WORKER_API_BASE_URL: ${{ vars.NEXT_PUBLIC_API_BASE }}
           SYNC_RETRY_CALLBACK_SECRET: ${{ secrets.WORKER_SYNC_CALLBACK_SECRET }}
         run: |
-          args=(--concurrency 5)
+          args=(--concurrency "${SYNC_CONCURRENCY:-12}")
           [ -n "$STREAM_ID" ] && args+=(--id "$STREAM_ID")
+          [ -n "$SYNC_SHARD" ] && args+=(--shard "$SYNC_SHARD")
           [ "$DRY_RUN" = "true" ] && args+=(--dry-run)
           [ "$ALLOW_AV1" = "true" ] && args+=(--allow-av1)
           # Empty repo variables arrive as "", which would override the script's defaults.

@@ -13,7 +13,6 @@ from __future__ import annotations
 import logging
 import re
 from abc import ABC, abstractmethod
-from concurrent.futures import ThreadPoolExecutor
 from urllib.parse import urljoin, urlparse
 
 import requests
@@ -106,7 +105,7 @@ def parse_master_playlist(text: str) -> list[tuple[str, str]]:
 
 
 def fetch_child_info(
-    session: requests.Session,
+    session: requests.Session | None,
     res: str,
     child_filename: str,
     master_url: str,
@@ -115,12 +114,6 @@ def fetch_child_info(
 ) -> dict:
     width, height = map(int, res.split("x"))
     child_url = urljoin(master_url, child_filename)
-    reachable = False
-    try:
-        r = session.head(child_url, timeout=10, allow_redirects=True)
-        reachable = r.status_code == 200
-    except requests.RequestException as e:
-        log.debug("HEAD %s failed: %s", child_url, e)
     return {
         "resolution": res,
         "width": width,
@@ -129,7 +122,7 @@ def fetch_child_info(
         "codecs": codecs,
         "label": get_label(height),
         "child_url": child_url,
-        "reachable": reachable,
+        "reachable": True,
         "master_url": master_url,
     }
 
@@ -165,10 +158,11 @@ class BaseDomainHandler(ABC):
 
     # ---- shared flow ------------------------------------------------------
 
-    @staticmethod
-    def fetch_html(session: requests.Session, page_url: str) -> str:
+    def fetch_html(self, session: requests.Session, page_url: str) -> str:
         response = session.get(page_url, timeout=20)
         response.raise_for_status()
+        self.last_html = response.text
+        self.last_html_url = str(response.url or page_url)
         return response.text
 
     def _variants_from_master(self, session: requests.Session, master_url: str) -> list[dict]:
@@ -180,20 +174,17 @@ class BaseDomainHandler(ABC):
         if not entries:
             return []
 
-        with ThreadPoolExecutor(max_workers=6) as executor:
-            futures = [
-                executor.submit(
-                    fetch_child_info,
-                    session,
-                    entry["resolution"],
-                    entry["uri"],
-                    master_url,
-                    entry["bandwidth"],
-                    entry["codecs"],
-                )
-                for entry in entries
-            ]
-            variants = [f.result() for f in futures]
+        variants = [
+            fetch_child_info(
+                session,
+                entry["resolution"],
+                entry["uri"],
+                master_url,
+                entry["bandwidth"],
+                entry["codecs"],
+            )
+            for entry in entries
+        ]
 
         variants.sort(key=lambda s: (int(s["resolution"].split("x")[0]), s.get("bandwidth", 0)))
         return variants

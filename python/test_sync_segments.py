@@ -191,6 +191,25 @@ class IosH264SelectionTests(unittest.TestCase):
         chosen = handler.select_variant(variants, "FHD", avoid_av1=True)
         self.assertEqual(chosen["child_url"], "https://cdn.example/1080p_h264.m3u8")
 
+    def test_parse_duration_and_thumbnail_reuse_without_extra_requests(self):
+        playlist = "#EXTM3U\n#EXTINF:4.000,\nseg1.ts\n#EXTINF:3.500,\nseg2.ts\n#EXT-X-ENDLIST\n"
+        self.assertAlmostEqual(sync_segments.parse_duration(playlist), 7.5)
+
+        html = '<html><head><meta property="og:image" content="/thumbs/p1.jpg?a=1&amp;b=2" /></head></html>'
+        thumb = sync_segments.extract_thumbnail_from_html(html, "https://video.example/watch/1")
+        self.assertEqual(thumb, "https://video.example/thumbs/p1.jpg?a=1&b=2")
+
+    def test_codec_from_declaration_and_sharding(self):
+        self.assertEqual(sync_segments.codec_from_declaration("avc1.640028,mp4a.40.2"), "avc")
+        self.assertEqual(sync_segments.codec_from_declaration("hvc1.1.6.L120.90"), "hevc")
+        self.assertEqual(sync_segments.codec_from_declaration("av01.0.08M.08"), "av1")
+        self.assertEqual(sync_segments.codec_from_declaration(""), "unknown")
+
+        items = [{"id": i} for i in range(10)]
+        shards = [sync_segments.apply_shard(items, f"{k}/4") for k in range(4)]
+        flattened = sorted(x["id"] for s in shards for x in s)
+        self.assertEqual(flattened, list(range(10)))
+
 
 if __name__ == "__main__":
     unittest.main()
