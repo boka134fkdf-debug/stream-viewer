@@ -557,6 +557,13 @@ async function hasActiveWorkflow(env: Env): Promise<boolean> {
 
 const GLOBAL_DISPATCH_GUARD_MS = 30_000;
 const AUTOMATIC_SYNC_GUARD_MS = 10 * 60_000;
+const DEFAULT_SCHEDULE_INTERVAL_MIN = 120;
+
+function parseScheduleIntervalMinutes(raw: unknown, fallbackMin: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 5) return fallbackMin;
+  return Math.min(24 * 60, Math.round(n));
+}
 
 /** Global serialization prevents separate clients or Worker isolates dispatching duplicate workflows. */
 export class SyncDispatcher {
@@ -569,9 +576,103 @@ export class SyncDispatcher {
   }
 
   async fetch(request: Request): Promise<Response> {
-    const pathname = new URL(request.url).pathname;
+    const reqUrl = new URL(request.url);
+    const pathname = reqUrl.pathname;
     if (request.method === "GET" && pathname === "/status") {
       return json(this.env, await this.state.storage.get<SyncProgress>("sync_progress") ?? IDLE_SYNC_PROGRESS);
+    }
+
+    if (pathname === "/scheduled") {
+      const defaultMin = parseScheduleIntervalMinutes(this.env.SYNC_SCHEDULE_INTERVAL_MINUTES, DEFAULT_SCHEDULE_INTERVAL_MIN);
+      const progress = await this.state.storage.get<SyncProgress>("sync_progress") ?? IDLE_SYNC_PROGRESS;
+      const storedAt = await this.state.storage.get<number>("last_scheduled_sync_at") ?? 0;
+      const lastAllAt = progress.scope === "all" && progress.status === "completed" ? progress.updated_at : 0;
+      const lastSyncAt = Math.max(storedAt, lastAllAt);
+
+      if (request.method === "GET") {
+        const intervalMin = parseScheduleIntervalMinutes(reqUrl.searchParams.get("interval_minutes"), defaultMin);
+        const intervalMs = intervalMin * 60_000;
+        const nextDueAt = lastSyncAt ? lastSyncAt + intervalMs : Date.now();
+        const remainingSec = lastSyncAt ? Math.max(0, Math.ceil((nextDueAt - Date.now()) / 1000)) : 0;
+        return json(this.env, {
+          ok: true,
+          interval_minutes: intervalMin,
+          last_sync_at: lastSyncAt || null,
+          next_due_at: nextDueAt,
+          remaining_seconds: remainingSec,
+          due: remainingSec === 0,
+          progress,
+        });
+      }
+
+      if (request.method === "POST") {
+        let body: any = {};
+        try {
+          body = await request.json();
+        } catch {
+          body = {};
+        }
+        const force = body?.force === true;
+        const intervalMin = parseScheduleIntervalMinutes(body?.interval_minutes, defaultMin);
+        const intervalMs = intervalMin * 60_000;
+        const now = Date.now();
+
+        if (!force && lastSyncAt > 0 && now - lastSyncAt < intervalMs) {
+          const nextDueAt = lastSyncAt + intervalMs;
+          const remainingSec = Math.max(1, Math.ceil((nextDueAt - now) / 1000));
+          const remainingMin = Math.ceil(remainingSec / 60);
+          return json(this.env, {
+            ok: true,
+            triggered: false,
+            deduplicated: false,
+            skipped: true,
+            reason: "cooldown",
+            interval_minutes: intervalMin,
+            last_sync_at: lastSyncAt,
+            next_due_at: nextDueAt,
+            remaining_seconds: remainingSec,
+            message: `Last full sync was recent. Next scheduled sync due in ${remainingMin}m.`,
+          }, 200);
+        }
+
+        const inputs: Record<string, string> = {};
+        if (body?.concurrency !== undefined && Number.isFinite(Number(body.concurrency))) {
+          const c = Math.max(1, Math.min(30, Math.round(Number(body.concurrency))));
+          inputs.concurrency = String(c);
+        }
+        if (typeof body?.shard === "string" && /^\d+\/\d+$/.test(body.shard.trim())) {
+          inputs.shard = body.shard.trim();
+        }
+        if (typeof body?.allow_av1 === "boolean") {
+          inputs.allow_av1 = String(body.allow_av1);
+        }
+
+        const dispatchRes = await this.handleDispatch({
+          mode: "manual",
+          inputs: Object.keys(inputs).length ? inputs : undefined,
+        });
+        const dispatchData: any = await dispatchRes.json().catch(() => ({}));
+        if (!dispatchRes.ok) {
+          return json(this.env, dispatchData, dispatchRes.status);
+        }
+
+        const triggeredAt = Date.now();
+        await this.state.storage.put("last_scheduled_sync_at", triggeredAt);
+        const deduplicated = dispatchData?.deduplicated === true;
+        return json(this.env, {
+          ok: true,
+          triggered: !deduplicated,
+          deduplicated,
+          skipped: false,
+          interval_minutes: intervalMin,
+          last_sync_at: triggeredAt,
+          next_due_at: triggeredAt + intervalMs,
+          remaining_seconds: intervalMin * 60,
+          message: deduplicated
+            ? "A sync is already queued or running."
+            : "Scheduled full-library sync started.",
+        }, 202);
+      }
     }
 
     if (request.method === "POST" && pathname === "/progress") {
@@ -638,6 +739,10 @@ export class SyncDispatcher {
     } catch {
       return json(this.env, { error: "Invalid dispatch request." }, 400);
     }
+    return await this.handleDispatch(payload);
+  }
+
+  private async handleDispatch(payload: any): Promise<Response> {
     const mode: DispatchMode = payload?.mode;
     const inputs = payload?.inputs;
     if (!["manual", "automatic", "retry"].includes(mode) ||
@@ -1107,6 +1212,39 @@ export default {
         return await handleSync(env);
       }
 
+      if ((req.method === "GET" || req.method === "POST") && url.pathname === "/api/sync/scheduled") {
+        if (!env.SYNC_DISPATCHER) return json(env, { error: "Sync dispatch protection is not configured." }, 503);
+        const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+        if (req.method === "GET") {
+          return env.SYNC_DISPATCHER.get(id).fetch(`https://sync-dispatcher/scheduled${url.search}`);
+        }
+        let body: any = {};
+        try {
+          body = await req.json();
+        } catch {
+          body = {};
+        }
+        // Also support query params (?force=1&interval_minutes=120&concurrency=12&shard=0/4) for simple webhooks.
+        if (body.force === undefined && url.searchParams.has("force")) {
+          body.force = ["1", "true", "yes"].includes((url.searchParams.get("force") || "").toLowerCase());
+        }
+        if (body.interval_minutes === undefined && url.searchParams.has("interval_minutes")) {
+          body.interval_minutes = Number(url.searchParams.get("interval_minutes"));
+        }
+        if (body.concurrency === undefined && url.searchParams.has("concurrency")) {
+          body.concurrency = Number(url.searchParams.get("concurrency"));
+        }
+        if (body.shard === undefined && url.searchParams.has("shard")) {
+          body.shard = url.searchParams.get("shard");
+        }
+        invalidateStreamsCache();
+        return env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/scheduled", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+      }
+
       if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/proxy") {
         return await handleProxy(req, url, env, queryToken);
       }
@@ -1115,5 +1253,22 @@ export default {
     } catch (err) {
       return json(env, { error: String((err as Error)?.message || err) }, 500);
     }
+  },
+
+  /** Optional Cloudflare Cron Trigger handler (enable AUTO_SYNC_CRON = "true" + [triggers] crons in wrangler.toml). */
+  async scheduled(_controller: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (env.AUTO_SYNC_CRON !== "true" || !env.SYNC_DISPATCHER) return;
+    const defaultMin = parseScheduleIntervalMinutes(env.SYNC_SCHEDULE_INTERVAL_MINUTES, DEFAULT_SCHEDULE_INTERVAL_MIN);
+    // Allow a 15-minute grace window so a previous run finishing a few minutes past the hour
+    // does not cause the next 2-hour cron tick to skip.
+    const cronCooldownMin = Math.max(5, defaultMin - 15);
+    const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+    ctx.waitUntil(
+      env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/scheduled", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ force: false, interval_minutes: cronCooldownMin }),
+      })
+    );
   },
 };

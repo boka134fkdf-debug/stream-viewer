@@ -13,6 +13,13 @@ PROXY_ALLOWED_HOSTS = ""
 GITHUB_REPO = "boka134fkdf-debug/stream-viewer"
 GITHUB_REF = "main"
 GITHUB_SYNC_MAX_RETRIES = "10"
+# Default cooldown (minutes) for POST /api/sync/scheduled (120 = every 2 hours).
+SYNC_SCHEDULE_INTERVAL_MINUTES = "120"
+# Native Cloudflare 2-hour cron trigger (see [triggers] below).
+AUTO_SYNC_CRON = "true"
+
+[triggers]
+crons = ["0 */2 * * *"]
 
 [[durable_objects.bindings]]
 name = "SYNC_DISPATCHER"

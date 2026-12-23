@@ -13,6 +13,10 @@ export interface Env {
   GITHUB_SYNC_CALLBACK_SECRET?: string;
   /** Maximum number of first-stream preflight action redispatches (defaults to 10). */
   GITHUB_SYNC_MAX_RETRIES?: string;
+  /** Default cooldown in minutes for /api/sync/scheduled (defaults to 120 = 2 hours). */
+  SYNC_SCHEDULE_INTERVAL_MINUTES?: string;
+  /** Set to "true" together with [triggers] crons in wrangler.toml to enable Cloudflare native cron sync. */
+  AUTO_SYNC_CRON?: string;
   /** "owner/repo" that holds .github/workflows/sync-segments.yml. */
   GITHUB_REPO?: string;
   /** Branch the workflow runs on (default "main"). */
