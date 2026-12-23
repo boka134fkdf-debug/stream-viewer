@@ -7,7 +7,7 @@ function corsHeaders(env: Env): Record<string, string> {
     "Access-Control-Allow-Origin": env.ALLOWED_ORIGIN,
     "Access-Control-Allow-Headers": "Authorization, Content-Type, Range",
     "Access-Control-Allow-Methods": "GET, HEAD, POST, DELETE, OPTIONS",
-    "Access-Control-Expose-Headers": "Content-Length, Content-Range",
+    "Access-Control-Expose-Headers": "Content-Length, Content-Range, X-Cache",
     Vary: "Origin",
   };
 }
@@ -72,10 +72,65 @@ function rewriteM3u8(text: string, baseUrl: string, referer: string, queryToken:
 }
 
 const STREAM_CACHE_TTL_MS = 60_000;
+const PUBLIC_CACHE_TTL_MS = 5 * 60_000;
+const PREVIEW_CACHE_TTL_MS = 10 * 60_000;
 let streamsCache: { base: string; at: number; items: any[] } | null = null;
+let publicStreamsMemCache: { base: string; at: number; items: unknown[] } | null = null;
+const previewMemCache = new Map<string, { at: number; template: string }>();
 
-function invalidateStreamsCache() {
+function invalidateStreamsCache(env?: Env, ctx?: ExecutionContext) {
   streamsCache = null;
+  publicStreamsMemCache = null;
+  previewMemCache.clear();
+  if (env?.SYNC_DISPATCHER) {
+    const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+    const task = env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/cache/clear", { method: "POST" }).catch(() => {});
+    if (ctx) ctx.waitUntil(task);
+    else void task;
+  }
+}
+
+async function readDoCache(env: Env, key: string): Promise<unknown | null> {
+  if (!env.SYNC_DISPATCHER) return null;
+  try {
+    const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+    const res = await env.SYNC_DISPATCHER.get(id).fetch(`https://sync-dispatcher/cache/get?key=${encodeURIComponent(key)}`);
+    if (!res.ok) return null;
+    const data: any = await res.json();
+    return data?.hit ? data.value : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeDoCache(env: Env, ctx: ExecutionContext | undefined, key: string, value: unknown, ttlMs: number) {
+  if (!env.SYNC_DISPATCHER) return;
+  const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+  const task = env.SYNC_DISPATCHER.get(id)
+    .fetch("https://sync-dispatcher/cache/put", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ key, value, ttl_ms: ttlMs }),
+    })
+    .catch(() => {});
+  if (ctx) ctx.waitUntil(task);
+  else void task;
+}
+
+/** Inject ?t=<token> into a token-free cached preview.m3u8 template for native HLS clients (iOS). */
+function applyTokenToPreview(template: string, queryToken: string | null): string {
+  if (!queryToken) return template;
+  const suffix = `&t=${encodeURIComponent(queryToken)}`;
+  return template
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("/proxy?")) return `${line}${suffix}`;
+      if (line.includes('URI="/proxy?')) {
+        return line.replace(/URI="(\/proxy\?[^"]+)"/g, (_m, u) => `URI="${u}${suffix}"`);
+      }
+      return line;
+    })
+    .join("\n");
 }
 
 const PAGE_SIZE = 100;
@@ -215,7 +270,37 @@ function buildPreviewM3u8(text: string, baseUrl: string, referer: string, queryT
   return out.join("\n");
 }
 
-async function handleStreamPreview(streamId: string, env: Env, queryToken: string | null): Promise<Response> {
+async function handleStreamPreview(
+  streamId: string,
+  env: Env,
+  queryToken: string | null,
+  ctx?: ExecutionContext
+): Promise<Response> {
+  const memHit = previewMemCache.get(streamId);
+  if (memHit && Date.now() - memHit.at < PREVIEW_CACHE_TTL_MS) {
+    return new Response(applyTokenToPreview(memHit.template, queryToken), {
+      headers: {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Cache-Control": "private, max-age=300",
+        "X-Cache": "HIT-MEM",
+        ...corsHeaders(env),
+      },
+    });
+  }
+
+  const doHit = await readDoCache(env, `preview:${streamId}`);
+  if (typeof doHit === "string" && doHit.startsWith("#EXTM3U")) {
+    previewMemCache.set(streamId, { at: Date.now(), template: doHit });
+    return new Response(applyTokenToPreview(doHit, queryToken), {
+      headers: {
+        "Content-Type": "application/vnd.apple.mpegurl",
+        "Cache-Control": "private, max-age=300",
+        "X-Cache": "HIT-DO",
+        ...corsHeaders(env),
+      },
+    });
+  }
+
   const items = await fetchStreamItems(env);
   const item = items.find((x) => String(x?.id) === streamId);
   if (!item || !item.url) return json(env, { error: "Stream not found" }, 404);
@@ -248,12 +333,17 @@ async function handleStreamPreview(streamId: string, env: Env, queryToken: strin
       continue;
     }
 
-    const preview = buildPreviewM3u8(text, effectiveUrl, pageUrl, queryToken);
-    if (!preview) return json(env, { error: "Playlist has no segments" }, 404);
-    return new Response(preview, {
+    // Build a token-free template for caching, then inject queryToken for native HLS callers.
+    const template = buildPreviewM3u8(text, effectiveUrl, pageUrl, null);
+    if (!template) return json(env, { error: "Playlist has no segments" }, 404);
+    previewMemCache.set(streamId, { at: Date.now(), template });
+    writeDoCache(env, ctx, `preview:${streamId}`, template, PREVIEW_CACHE_TTL_MS);
+
+    return new Response(applyTokenToPreview(template, queryToken), {
       headers: {
         "Content-Type": "application/vnd.apple.mpegurl",
-        "Cache-Control": "private, max-age=180",
+        "Cache-Control": "private, max-age=300",
+        "X-Cache": "MISS",
         ...corsHeaders(env),
       },
     });
@@ -355,7 +445,13 @@ function segmentContentType(pathname: string, upstreamType: string | null): stri
   return "video/mp2t"; // octet-stream / image/* / missing: treat as MPEG-TS
 }
 
-async function handleProxy(req: Request, url: URL, env: Env, queryToken: string | null): Promise<Response> {
+async function handleProxy(
+  req: Request,
+  url: URL,
+  env: Env,
+  queryToken: string | null,
+  ctx?: ExecutionContext
+): Promise<Response> {
   const target = url.searchParams.get("url");
   if (!target) return json(env, { error: "Missing url parameter" }, 400);
 
@@ -375,10 +471,32 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
 
   const isImg = url.searchParams.get("img") === "1";
   const maybePlaylist = targetUrl.pathname.includes(".m3u8");
+  const edgeCacheable = req.method === "GET" && !range && (isImg || !maybePlaylist);
+  // Token-free normalized cache key (only reached after authenticate() succeeds).
+  const edgeCacheKey = edgeCacheable
+    ? new Request(
+        `https://cache.stream-viewer.internal/proxy?url=${encodeURIComponent(targetUrl.toString())}&ref=${encodeURIComponent(referer)}&img=${isImg ? "1" : "0"}`,
+        { method: "GET" }
+      )
+    : null;
+
+  const edgeCache = edgeCacheKey ? ((caches as unknown as { default?: Cache }).default ?? null) : null;
+  if (edgeCache && edgeCacheKey) {
+    try {
+      const hit = await edgeCache.match(edgeCacheKey);
+      if (hit) {
+        const hitHeaders = new Headers(hit.headers);
+        for (const [k, v] of Object.entries(corsHeaders(env))) hitHeaders.set(k, v);
+        hitHeaders.set("X-Cache", "HIT-EDGE");
+        return new Response(hit.body, { status: hit.status, headers: hitHeaders });
+      }
+    } catch {}
+  }
+
   const cfOpts = isImg
     ? { cacheTtl: 86400, cacheEverything: true }
     : !maybePlaylist && !range
-      ? { cacheTtl: 600, cacheEverything: true }
+      ? { cacheTtl: 3600, cacheEverything: true }
       : undefined;
 
   const upstream = await fetch(targetUrl.toString(), {
@@ -394,9 +512,22 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
   if (isImg) {
     const ct = upstream.headers.get("Content-Type") || "";
     if (!ct.toLowerCase().startsWith("image/")) return json(env, { error: "Not an image" }, 415);
-    return new Response(upstream.body, {
-      headers: { "Content-Type": ct, "Cache-Control": "private, max-age=86400", ...corsHeaders(env) },
+    const res = new Response(upstream.body, {
+      headers: {
+        "Content-Type": ct,
+        "Cache-Control": "private, max-age=86400",
+        "X-Cache": "MISS",
+        ...corsHeaders(env),
+      },
     });
+    if (edgeCache && edgeCacheKey && ctx) {
+      const toCache = new Response(res.clone().body, {
+        status: 200,
+        headers: { "Content-Type": ct, "Cache-Control": "public, max-age=86400" },
+      });
+      ctx.waitUntil(edgeCache.put(edgeCacheKey, toCache).catch(() => {}));
+    }
+    return res;
   }
 
   const isPlaylist =
@@ -415,17 +546,31 @@ async function handleProxy(req: Request, url: URL, env: Env, queryToken: string 
   }
 
   const out = new Headers(corsHeaders(env));
-  out.set("Content-Type", segmentContentType(targetUrl.pathname, upstream.headers.get("Content-Type")));
-  // Segments never change: let the browser re-use them (seeking / rewinding on iOS) but keep them private.
-  out.set("Cache-Control", "private, max-age=600");
+  const contentType = segmentContentType(targetUrl.pathname, upstream.headers.get("Content-Type"));
+  out.set("Content-Type", contentType);
+  // Signed segments are immutable until expiry: cache aggressively in browser & edge POP.
+  out.set("Cache-Control", "private, max-age=3600, immutable");
   out.set("Accept-Ranges", upstream.headers.get("Accept-Ranges") || "bytes");
+  out.set("X-Cache", "MISS");
   // A stale Content-Length breaks strict clients when the body was transparently decoded.
   const encoded = !!upstream.headers.get("Content-Encoding");
   for (const h of ["Content-Length", "Content-Range"]) {
     const v = upstream.headers.get(h);
     if (v && !(encoded && h === "Content-Length")) out.set(h, v);
   }
-  return new Response(req.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: out });
+  const res = new Response(req.method === "HEAD" ? null : upstream.body, { status: upstream.status, headers: out });
+  if (edgeCache && edgeCacheKey && ctx && upstream.status === 200) {
+    const cacheHeaders = new Headers({
+      "Content-Type": contentType,
+      "Cache-Control": "public, max-age=3600, immutable",
+      "Accept-Ranges": out.get("Accept-Ranges") || "bytes",
+    });
+    const cl = out.get("Content-Length");
+    if (cl) cacheHeaders.set("Content-Length", cl);
+    const toCache = new Response(res.clone().body, { status: 200, headers: cacheHeaders });
+    ctx.waitUntil(edgeCache.put(edgeCacheKey, toCache).catch(() => {}));
+  }
+  return res;
 }
 
 /** Triggers the "Sync segments" GitHub Action (workflow_dispatch). The GitHub token never leaves the Worker. */
@@ -582,6 +727,60 @@ export class SyncDispatcher {
       return json(this.env, await this.state.storage.get<SyncProgress>("sync_progress") ?? IDLE_SYNC_PROGRESS);
     }
 
+    // Persistent SQLite-backed metadata & preview cache (works on both *.workers.dev and custom domains).
+    if (request.method === "GET" && pathname === "/cache/get") {
+      const key = reqUrl.searchParams.get("key") || "";
+      if (!key) return json(this.env, { hit: false });
+      const entry = await this.state.storage.get<{ exp: number; value?: unknown; chunks?: number }>(`cache:${key}`);
+      if (!entry || Date.now() > entry.exp) return json(this.env, { hit: false });
+      if (typeof entry.chunks === "number" && entry.chunks > 0) {
+        const parts: string[] = [];
+        for (let i = 0; i < entry.chunks; i++) {
+          const part = await this.state.storage.get<string>(`cache:${key}:c${i}`);
+          if (typeof part !== "string") return json(this.env, { hit: false });
+          parts.push(part);
+        }
+        try {
+          return json(this.env, { hit: true, value: JSON.parse(parts.join("")) });
+        } catch {
+          return json(this.env, { hit: false });
+        }
+      }
+      return json(this.env, { hit: true, value: entry.value });
+    }
+
+    if (request.method === "POST" && pathname === "/cache/put") {
+      try {
+        const body: any = await request.json();
+        const key = typeof body?.key === "string" ? body.key : "";
+        const ttlMs = Number(body?.ttl_ms) || 300_000;
+        if (!key) return json(this.env, { ok: false }, 400);
+        const exp = Date.now() + Math.min(24 * 60 * 60_000, Math.max(5_000, ttlMs));
+        const serialized = JSON.stringify(body.value);
+        // Durable Object storage has a 128 KiB per-value limit: chunk large lists safely.
+        const CHUNK_SIZE = 90_000;
+        if (serialized.length > CHUNK_SIZE) {
+          const chunks = Math.ceil(serialized.length / CHUNK_SIZE);
+          const writes: Record<string, unknown> = { [`cache:${key}`]: { exp, chunks } };
+          for (let i = 0; i < chunks; i++) {
+            writes[`cache:${key}:c${i}`] = serialized.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          }
+          await this.state.storage.put(writes);
+        } else {
+          await this.state.storage.put(`cache:${key}`, { exp, value: body.value });
+        }
+        return json(this.env, { ok: true });
+      } catch {
+        return json(this.env, { ok: false }, 400);
+      }
+    }
+
+    if (request.method === "POST" && pathname === "/cache/clear") {
+      const keys = await this.state.storage.list({ prefix: "cache:" });
+      if (keys.size > 0) await this.state.storage.delete([...keys.keys()]);
+      return json(this.env, { ok: true, cleared: keys.size });
+    }
+
     if (pathname === "/scheduled") {
       const defaultMin = parseScheduleIntervalMinutes(this.env.SYNC_SCHEDULE_INTERVAL_MINUTES, DEFAULT_SCHEDULE_INTERVAL_MIN);
       const progress = await this.state.storage.get<SyncProgress>("sync_progress") ?? IDLE_SYNC_PROGRESS;
@@ -724,6 +923,10 @@ export class SyncDispatcher {
           updated_at: Date.now(),
         };
         await this.state.storage.put("sync_progress", next);
+        if (next.status === "completed") {
+          const cacheKeys = await this.state.storage.list({ prefix: "cache:" });
+          if (cacheKeys.size > 0) await this.state.storage.delete([...cacheKeys.keys()]);
+        }
         return next;
       });
       return json(this.env, { ok: true, progress });
@@ -1106,7 +1309,7 @@ async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
 }
 
 export default {
-  async fetch(req: Request, env: Env): Promise<Response> {
+  async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
     const url = new URL(req.url);
 
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: corsHeaders(env) });
@@ -1133,13 +1336,49 @@ export default {
 
     try {
       if (req.method === "GET" && url.pathname === "/api/streams") {
+        const forceRefresh = ["1", "true"].includes((url.searchParams.get("refresh") || "").toLowerCase());
+        const base = env.STREAM_API_BASE_URL.replace(/\/$/, "");
+        if (!forceRefresh && publicStreamsMemCache && publicStreamsMemCache.base === base && Date.now() - publicStreamsMemCache.at < STREAM_CACHE_TTL_MS) {
+          return new Response(JSON.stringify({ items: publicStreamsMemCache.items }), {
+            headers: {
+              "Content-Type": "application/json",
+              "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
+              "X-Cache": "HIT-MEM",
+              ...corsHeaders(env),
+            },
+          });
+        }
+        if (!forceRefresh) {
+          const doCached = await readDoCache(env, "public_streams");
+          if (Array.isArray(doCached)) {
+            publicStreamsMemCache = { base, at: Date.now(), items: doCached };
+            return new Response(JSON.stringify({ items: doCached }), {
+              headers: {
+                "Content-Type": "application/json",
+                "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
+                "X-Cache": "HIT-DO",
+                ...corsHeaders(env),
+              },
+            });
+          }
+        }
         const items = await fetchStreamItems(env, true);
-        return json(env, { items: await Promise.all(items.map((it) => publicItem(it, env))) });
+        const publicItems = await Promise.all(items.map((it) => publicItem(it, env)));
+        publicStreamsMemCache = { base, at: Date.now(), items: publicItems };
+        writeDoCache(env, ctx, "public_streams", publicItems, PUBLIC_CACHE_TTL_MS);
+        return new Response(JSON.stringify({ items: publicItems }), {
+          headers: {
+            "Content-Type": "application/json",
+            "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
+            "X-Cache": "MISS",
+            ...corsHeaders(env),
+          },
+        });
       }
 
       const previewMatch = url.pathname.match(/^\/api\/streams\/([^/]+)\/preview\.m3u8$/);
       if ((req.method === "GET" || req.method === "HEAD") && previewMatch) {
-        return await handleStreamPreview(decodeURIComponent(previewMatch[1]), env, queryToken);
+        return await handleStreamPreview(decodeURIComponent(previewMatch[1]), env, queryToken, ctx);
       }
 
       const deleteMatch = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
@@ -1155,7 +1394,7 @@ export default {
           const message = errBody?.detail || errBody?.error || `Upstream delete failed (HTTP ${upstream.status})`;
           return json(env, { error: String(message) }, upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502);
         }
-        invalidateStreamsCache();
+        invalidateStreamsCache(env, ctx);
         const body = upstream.status === 204 ? null : await upstream.json().catch(() => null);
         return json(env, { ok: true, id: streamId, ...(body && typeof body === "object" ? body : {}) }, 200);
       }
@@ -1208,7 +1447,7 @@ export default {
       }
 
       if (req.method === "POST" && url.pathname === "/api/sync") {
-        invalidateStreamsCache();
+        invalidateStreamsCache(env, ctx);
         return await handleSync(env);
       }
 
@@ -1237,7 +1476,7 @@ export default {
         if (body.shard === undefined && url.searchParams.has("shard")) {
           body.shard = url.searchParams.get("shard");
         }
-        invalidateStreamsCache();
+        invalidateStreamsCache(env, ctx);
         return env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/scheduled", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1246,7 +1485,7 @@ export default {
       }
 
       if ((req.method === "GET" || req.method === "HEAD") && url.pathname === "/proxy") {
-        return await handleProxy(req, url, env, queryToken);
+        return await handleProxy(req, url, env, queryToken, ctx);
       }
 
       return json(env, { error: "Not found" }, 404);
