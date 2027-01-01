@@ -14,10 +14,23 @@ interface Props {
   token: string;
   durations: Durations;
   watched: Watched;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   onSelect: (item: StreamItem) => void;
 }
 
-export default function PlayerPlaylist({ items, currentId, token, durations, watched, onSelect }: Props) {
+export default function PlayerPlaylist({
+  items,
+  currentId,
+  token,
+  durations,
+  watched,
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
+  onSelect,
+}: Props) {
   const { t } = useI18n();
   const [filter, setFilter] = useState("");
   const currentRef = useRef<HTMLButtonElement | null>(null);
@@ -154,6 +167,19 @@ export default function PlayerPlaylist({ items, currentId, token, durations, wat
               </li>
             );
           })}
+          {hasMore && onLoadMore && (
+            <li className="playlist__more-row">
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm btn--full playlist__more"
+                disabled={loadingMore}
+                onClick={onLoadMore}
+              >
+                {loadingMore && <span className="spinner spinner--sm" aria-hidden="true" />}
+                <span>{loadingMore ? t.loadingMore : t.loadMore}</span>
+              </button>
+            </li>
+          )}
         </ol>
       )}
     </aside>

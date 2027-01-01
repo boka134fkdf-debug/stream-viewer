@@ -105,21 +105,33 @@ function takePreparedStream(id: string): PreparedStream | null {
   }
 }
 
-function loadCachedStreams(): StreamItem[] {
+const LIBRARY_PAGE_SIZE = 24;
+
+type CachedStreamList = {
+  items: StreamItem[];
+  page: number;
+  hasMore: boolean;
+};
+
+function loadCachedStreams(): CachedStreamList | null {
   try {
     const raw = sessionStorage.getItem(STREAM_CACHE_KEY);
-    if (!raw) return [];
-    const parsed = JSON.parse(raw) as { at?: unknown; items?: unknown };
-    if (typeof parsed.at !== "number" || Date.now() - parsed.at > 10 * 60_000 || !Array.isArray(parsed.items)) return [];
-    return parsed.items as StreamItem[];
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { at?: unknown; items?: unknown; page?: unknown; hasMore?: unknown };
+    if (typeof parsed.at !== "number" || Date.now() - parsed.at > 10 * 60_000 || !Array.isArray(parsed.items)) return null;
+    return {
+      items: parsed.items as StreamItem[],
+      page: typeof parsed.page === "number" && parsed.page >= 1 ? parsed.page : 1,
+      hasMore: parsed.hasMore === true,
+    };
   } catch {
-    return [];
+    return null;
   }
 }
 
-function saveCachedStreams(items: StreamItem[]) {
+function saveCachedStreams(items: StreamItem[], page: number, hasMore: boolean) {
   try {
-    sessionStorage.setItem(STREAM_CACHE_KEY, JSON.stringify({ at: Date.now(), items }));
+    sessionStorage.setItem(STREAM_CACHE_KEY, JSON.stringify({ at: Date.now(), items, page, hasMore }));
   } catch {}
 }
 
@@ -130,6 +142,14 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const { state, actions } = usePlayer(videoRef, token);
 
   const [items, setItems] = useState<StreamItem[]>([]);
+  const [apiPage, setApiPage] = useState(1);
+  const [hasMore, setHasMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const apiPageRef = useRef(1);
+  const hasMoreRef = useRef(false);
+  const loadingMoreRef = useRef(false);
+  apiPageRef.current = apiPage;
+  hasMoreRef.current = hasMore;
   const [listState, setListState] = useState<ListState>("loading");
   const [listError, setListError] = useState("");
   const [active, setActive] = useState<StreamItem | null>(null);
@@ -216,7 +236,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       }
       setItems((prev) => {
         const next = prev.filter((it) => String(it.id) !== id);
-        saveCachedStreams(next);
+        saveCachedStreams(next, apiPageRef.current, hasMoreRef.current);
         return next;
       });
       setProgressMap(clearProgress(id));
@@ -554,33 +574,73 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     setSmartSync(null);
   }, []);
 
-  const loadStreams = useCallback(async () => {
+  const loadStreams = useCallback(async (forceRefresh = false) => {
     const cached = loadCachedStreams();
-    if (cached.length > 0) {
-      setItems(cached);
+    if (cached && cached.items.length > 0 && !forceRefresh) {
+      setItems(cached.items);
+      setApiPage(cached.page);
+      setHasMore(cached.hasMore);
+      setListState("ready");
+      return;
+    }
+    if (cached && cached.items.length > 0) {
+      setItems(cached.items);
+      setApiPage(cached.page);
+      setHasMore(cached.hasMore);
       setListState("ready");
     } else {
       setListState("loading");
     }
     try {
-      const res = await apiFetch(token, "/api/streams");
+      const qs = `page=1&page_size=${LIBRARY_PAGE_SIZE}${forceRefresh ? "&refresh=1" : ""}`;
+      const res = await apiFetch(token, `/api/streams?${qs}`);
       if (!res.ok) throw new Error(`Server returned ${res.status}`);
       const data = await res.json();
-      const fresh = Array.isArray(data?.items) ? data.items : [];
+      const fresh = Array.isArray(data?.items) ? (data.items as StreamItem[]) : [];
+      const more = Boolean(data?.has_more);
       setItems(fresh);
-      saveCachedStreams(fresh);
+      setApiPage(1);
+      setHasMore(more);
+      saveCachedStreams(fresh, 1, more);
       setListState("ready");
     } catch (err) {
       if (err instanceof AuthError) return authFailRef.current();
-      if (cached.length === 0) {
+      if (!cached || cached.items.length === 0) {
         setListError(err instanceof Error ? err.message : String(err));
         setListState("error");
       }
     }
   }, [token]);
 
+  const loadMoreStreams = useCallback(async () => {
+    if (!hasMoreRef.current || loadingMoreRef.current) return;
+    loadingMoreRef.current = true;
+    setLoadingMore(true);
+    const nextPage = apiPageRef.current + 1;
+    try {
+      const res = await apiFetch(token, `/api/streams?page=${nextPage}&page_size=${LIBRARY_PAGE_SIZE}`);
+      if (!res.ok) return;
+      const data = await res.json();
+      const batch = Array.isArray(data?.items) ? (data.items as StreamItem[]) : [];
+      const more = Boolean(data?.has_more) && batch.length > 0;
+      setItems((prev) => {
+        const seen = new Set(prev.map((it) => String(it.id)));
+        const merged = [...prev, ...batch.filter((it) => !seen.has(String(it.id)))];
+        saveCachedStreams(merged, nextPage, more);
+        return merged;
+      });
+      setApiPage(nextPage);
+      setHasMore(more);
+    } catch (err) {
+      if (err instanceof AuthError) authFailRef.current();
+    } finally {
+      loadingMoreRef.current = false;
+      setLoadingMore(false);
+    }
+  }, [token]);
+
   useEffect(() => {
-    void loadStreams();
+    void loadStreams(false);
   }, [loadStreams]);
 
   useEffect(() => {
@@ -685,11 +745,35 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
 
   useEffect(() => {
     if (screen !== "player" || listState !== "ready" || !requestedId || autoSelectRef.current) return;
-    const item = items.find((stream) => String(stream.id) === requestedId);
-    if (!item) return;
+    const existing = items.find((stream) => String(stream.id) === requestedId);
+    if (existing) {
+      autoSelectRef.current = true;
+      void select(existing);
+      return;
+    }
+    // Deep link or stream on a later page: fetch only that 1 row by UUID.
     autoSelectRef.current = true;
-    void select(item);
-  }, [screen, listState, requestedId, items, select]);
+    void (async () => {
+      try {
+        const res = await apiFetch(token, `/api/streams/${encodeURIComponent(requestedId)}`);
+        if (!res.ok) {
+          actions.fail(`Stream not found (HTTP ${res.status}).`);
+          return;
+        }
+        const data = await res.json().catch(() => ({}));
+        const fetched = data?.item as StreamItem | undefined;
+        if (!fetched) {
+          actions.fail("Stream not found.");
+          return;
+        }
+        setItems((prev) => (prev.some((x) => String(x.id) === String(fetched.id)) ? prev : [fetched, ...prev]));
+        await select(fetched);
+      } catch (err) {
+        if (err instanceof AuthError) return authFailRef.current();
+        actions.fail(err instanceof Error ? err.message : String(err));
+      }
+    })();
+  }, [screen, listState, requestedId, items, select, token, actions]);
 
   const openPlayer = useCallback(
     async (item: StreamItem) => {
@@ -962,6 +1046,9 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                 token={token}
                 durations={durations}
                 watched={watched}
+                hasMore={hasMore}
+                loadingMore={loadingMore}
+                onLoadMore={() => void loadMoreStreams()}
                 onSelect={selectFromPlaylist}
               />
             </>
@@ -976,10 +1063,13 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               progress={progressMap}
               favorites={favorites}
               activeId={active ? String(active.id) : null}
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              onLoadMore={() => void loadMoreStreams()}
               onSelect={openPlayer}
               onToggleFavorite={handleToggleFavorite}
               onDelete={settings.allowDelete ? requestDelete : undefined}
-              onReload={loadStreams}
+              onReload={() => void loadStreams(true)}
             />
           )}
         </div>

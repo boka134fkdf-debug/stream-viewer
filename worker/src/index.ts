@@ -72,16 +72,19 @@ function rewriteM3u8(text: string, baseUrl: string, referer: string, queryToken:
 }
 
 const STREAM_CACHE_TTL_MS = 60_000;
-const PUBLIC_CACHE_TTL_MS = 5 * 60_000;
+const PUBLIC_CACHE_TTL_MS = 15 * 60_000;
 const PREVIEW_CACHE_TTL_MS = 10 * 60_000;
 const SEGMENTS_CACHE_TTL_MS = 3 * 60 * 60_000;
-let streamsCache: { base: string; at: number; items: any[] } | null = null;
-let publicStreamsMemCache: { base: string; at: number; items: unknown[] } | null = null;
+type PublicPageData = { items: unknown[]; page: number; page_size: number; has_more: boolean };
+const publicPageMemCache = new Map<string, { base: string; at: number; data: PublicPageData }>();
+const streamByIdMemCache = new Map<string, { base: string; at: number; item: any }>();
+const publicItemMemCache = new Map<string, { base: string; at: number; item: unknown }>();
 const previewMemCache = new Map<string, { at: number; template: string }>();
 
 function invalidateStreamsCache(env?: Env, ctx?: ExecutionContext) {
-  streamsCache = null;
-  publicStreamsMemCache = null;
+  publicPageMemCache.clear();
+  streamByIdMemCache.clear();
+  publicItemMemCache.clear();
   previewMemCache.clear();
   if (env?.SYNC_DISPATCHER) {
     const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
@@ -168,28 +171,39 @@ function applyTokenToPreview(template: string, queryToken: string | null): strin
     .join("\n");
 }
 
-const PAGE_SIZE = 100;
-const MAX_STREAM_PAGES = 20;
+const DEFAULT_PAGE_SIZE = 24;
 
-async function fetchStreamItems(env: Env, forceRefresh = false): Promise<any[]> {
+/** Fetch a single SQL LIMIT/OFFSET page from FastAPI (never scans the full table). */
+async function fetchStreamPage(env: Env, page: number, pageSize: number): Promise<any[]> {
   const base = env.STREAM_API_BASE_URL.replace(/\/$/, "");
-  if (!forceRefresh && streamsCache && streamsCache.base === base && Date.now() - streamsCache.at < STREAM_CACHE_TTL_MS) {
-    return streamsCache.items;
+  const res = await fetch(`${base}/streams?page=${page}&page_size=${pageSize}`, {
+    headers: { "User-Agent": UA },
+  });
+  if (!res.ok) throw new Error(`Upstream list failed: ${res.status}`);
+  const payload: any = await res.json();
+  const batch = Array.isArray(payload) ? payload : payload?.items ?? [];
+  return Array.isArray(batch) ? batch : [];
+}
+
+/** Fetch a single stream row by UUID primary key (1 row read instead of scanning all streams). */
+async function fetchStreamById(env: Env, streamId: string, forceRefresh = false): Promise<any | null> {
+  const base = env.STREAM_API_BASE_URL.replace(/\/$/, "");
+  const cached = streamByIdMemCache.get(streamId);
+  if (!forceRefresh && cached && cached.base === base && Date.now() - cached.at < STREAM_CACHE_TTL_MS) {
+    return cached.item;
   }
-  const allItems: any[] = [];
-  for (let page = 1; page <= MAX_STREAM_PAGES; page++) {
-    const res = await fetch(`${base}/streams?page=${page}&page_size=${PAGE_SIZE}`, {
-      headers: { "User-Agent": UA },
-    });
-    if (!res.ok) throw new Error(`Upstream list failed: ${res.status}`);
-    const payload: any = await res.json();
-    const batch = Array.isArray(payload) ? payload : payload?.items ?? [];
-    if (!Array.isArray(batch) || batch.length === 0) break;
-    allItems.push(...batch);
-    if (batch.length < PAGE_SIZE) break;
+  const res = await fetch(`${base}/streams/${encodeURIComponent(streamId)}`, {
+    headers: { "User-Agent": UA },
+  });
+  if (res.status === 404) return null;
+  if (!res.ok) throw new Error(`Upstream stream failed: ${res.status}`);
+  const item: any = await res.json();
+  if (item && typeof item === "object") {
+    if (streamByIdMemCache.size > 200) streamByIdMemCache.clear();
+    streamByIdMemCache.set(streamId, { base, at: Date.now(), item });
+    return item;
   }
-  streamsCache = { base, at: Date.now(), items: allItems };
-  return allItems;
+  return null;
 }
 
 interface ParsedSegment {
@@ -336,8 +350,7 @@ async function handleStreamPreview(
     });
   }
 
-  const items = await fetchStreamItems(env);
-  const item = items.find((x) => String(x?.id) === streamId);
+  const item = await fetchStreamById(env, streamId);
   if (!item || !item.url) return json(env, { error: "Stream not found" }, 404);
 
   const pageUrl = await decryptUrl(item.url, env);
@@ -1301,8 +1314,7 @@ async function checkStreamAndMaybeSync(env: Env, streamId: string, syncAll: bool
     }
   }
 
-  const items = await fetchStreamItems(env);
-  const item = items.find((entry) => String(entry?.id) === streamId);
+  const item = await fetchStreamById(env, streamId);
   if (!item) return json(env, { error: "Stream ID not found." }, 404);
 
   if (typeof item.url !== "string" || !item.url) return json(env, { error: "Item missing encrypted url." }, 400);
@@ -1526,43 +1538,76 @@ export default {
     try {
       if (req.method === "GET" && url.pathname === "/api/streams") {
         const forceRefresh = ["1", "true"].includes((url.searchParams.get("refresh") || "").toLowerCase());
+        const page = Math.max(1, Number.parseInt(url.searchParams.get("page") || "1", 10) || 1);
+        const pageSize = Math.min(
+          100,
+          Math.max(1, Number.parseInt(url.searchParams.get("page_size") || String(DEFAULT_PAGE_SIZE), 10) || DEFAULT_PAGE_SIZE)
+        );
         const base = env.STREAM_API_BASE_URL.replace(/\/$/, "");
-        if (!forceRefresh && publicStreamsMemCache && publicStreamsMemCache.base === base && Date.now() - publicStreamsMemCache.at < STREAM_CACHE_TTL_MS) {
-          return new Response(JSON.stringify({ items: publicStreamsMemCache.items }), {
-            headers: {
-              "Content-Type": "application/json",
-              "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
-              "X-Cache": "HIT-MEM",
-              ...corsHeaders(env),
-            },
-          });
+        const cacheKey = `${page}:${pageSize}`;
+        const doKey = `public_page:${cacheKey}`;
+        const listHeaders = (cacheStatus: string) => ({
+          "Content-Type": "application/json",
+          "Cache-Control": "private, max-age=60, stale-while-revalidate=120",
+          "X-Cache": cacheStatus,
+          ...corsHeaders(env),
+        });
+
+        const memHit = publicPageMemCache.get(cacheKey);
+        if (!forceRefresh && memHit && memHit.base === base && Date.now() - memHit.at < STREAM_CACHE_TTL_MS) {
+          return new Response(JSON.stringify(memHit.data), { headers: listHeaders("HIT-MEM") });
         }
         if (!forceRefresh) {
-          const doCached = await readDoCache(env, "public_streams");
-          if (Array.isArray(doCached)) {
-            publicStreamsMemCache = { base, at: Date.now(), items: doCached };
-            return new Response(JSON.stringify({ items: doCached }), {
-              headers: {
-                "Content-Type": "application/json",
-                "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
-                "X-Cache": "HIT-DO",
-                ...corsHeaders(env),
-              },
-            });
+          const doCached = await readDoCache(env, doKey);
+          if (doCached && typeof doCached === "object" && Array.isArray((doCached as any).items)) {
+            const data = doCached as PublicPageData;
+            if (publicPageMemCache.size > 50) publicPageMemCache.clear();
+            publicPageMemCache.set(cacheKey, { base, at: Date.now(), data });
+            return new Response(JSON.stringify(data), { headers: listHeaders("HIT-DO") });
           }
         }
-        const items = await fetchStreamItems(env, true);
-        const publicItems = await Promise.all(items.map((it) => publicItem(it, env)));
-        publicStreamsMemCache = { base, at: Date.now(), items: publicItems };
-        writeDoCache(env, ctx, "public_streams", publicItems, PUBLIC_CACHE_TTL_MS);
-        return new Response(JSON.stringify({ items: publicItems }), {
-          headers: {
-            "Content-Type": "application/json",
-            "Cache-Control": "private, max-age=30, stale-while-revalidate=60",
-            "X-Cache": "MISS",
-            ...corsHeaders(env),
-          },
+        const rawItems = await fetchStreamPage(env, page, pageSize);
+        const publicItems = await Promise.all(rawItems.map((it) => publicItem(it, env)));
+        const data: PublicPageData = {
+          items: publicItems,
+          page,
+          page_size: pageSize,
+          has_more: rawItems.length >= pageSize,
+        };
+        if (publicPageMemCache.size > 50) publicPageMemCache.clear();
+        publicPageMemCache.set(cacheKey, { base, at: Date.now(), data });
+        writeDoCache(env, ctx, doKey, data, PUBLIC_CACHE_TTL_MS);
+        return new Response(JSON.stringify(data), { headers: listHeaders("MISS") });
+      }
+
+      const itemMatch = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
+      if (req.method === "GET" && itemMatch) {
+        const streamId = decodeURIComponent(itemMatch[1]);
+        const base = env.STREAM_API_BASE_URL.replace(/\/$/, "");
+        const doKey = `public_item:${streamId}`;
+        const itemHeaders = (cacheStatus: string) => ({
+          "Content-Type": "application/json",
+          "Cache-Control": "private, max-age=60, stale-while-revalidate=120",
+          "X-Cache": cacheStatus,
+          ...corsHeaders(env),
         });
+        const memHit = publicItemMemCache.get(streamId);
+        if (memHit && memHit.base === base && Date.now() - memHit.at < STREAM_CACHE_TTL_MS) {
+          return new Response(JSON.stringify({ item: memHit.item }), { headers: itemHeaders("HIT-MEM") });
+        }
+        const doCached = await readDoCache(env, doKey);
+        if (doCached && typeof doCached === "object" && "id" in doCached) {
+          if (publicItemMemCache.size > 200) publicItemMemCache.clear();
+          publicItemMemCache.set(streamId, { base, at: Date.now(), item: doCached });
+          return new Response(JSON.stringify({ item: doCached }), { headers: itemHeaders("HIT-DO") });
+        }
+        const raw = await fetchStreamById(env, streamId);
+        if (!raw) return json(env, { error: "Stream not found" }, 404);
+        const pub = await publicItem(raw, env);
+        if (publicItemMemCache.size > 200) publicItemMemCache.clear();
+        publicItemMemCache.set(streamId, { base, at: Date.now(), item: pub });
+        writeDoCache(env, ctx, doKey, pub, PUBLIC_CACHE_TTL_MS);
+        return new Response(JSON.stringify({ item: pub }), { headers: itemHeaders("MISS") });
       }
 
       const previewMatch = url.pathname.match(/^\/api\/streams\/([^/]+)\/preview\.m3u8$/);
@@ -1627,8 +1672,7 @@ export default {
 
       if (req.method === "POST" && m) {
         const streamId = decodeURIComponent(m[1]);
-        const items = await fetchStreamItems(env);
-        const item = items.find((x) => String(x?.id) === streamId);
+        const item = await fetchStreamById(env, streamId);
         if (!item) return json(env, { error: "Stream ID not found" }, 404);
         if (!item.url) return json(env, { error: "Item missing encrypted url" }, 400);
 

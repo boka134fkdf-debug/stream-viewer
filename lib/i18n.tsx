@@ -95,6 +95,8 @@ export interface Dictionary {
   stopLivePreview: string;
   scrollPrev: string;
   scrollNext: string;
+  loadMore: string;
+  loadingMore: string;
 
   // Settings
   savedOnDevice: string;
@@ -298,6 +300,8 @@ const EN: Dictionary = {
   stopLivePreview: "Stop live preview",
   scrollPrev: "Scroll previous",
   scrollNext: "Scroll next",
+  loadMore: "Load more",
+  loadingMore: "Loading…",
 
   savedOnDevice: "Saved on this device",
   themeLabel: "Appearance",
@@ -497,6 +501,8 @@ const KM: Dictionary = {
   stopLivePreview: "បញ្ឈប់ឈុតខ្លី",
   scrollPrev: "រំកិលថយក្រោយ",
   scrollNext: "រំកិលទៅមុខ",
+  loadMore: "ផ្ទុកបន្ថែម",
+  loadingMore: "កំពុងផ្ទុក…",
 
   savedOnDevice: "រក្សាទុកក្នុងឧបករណ៍នេះ",
   themeLabel: "រូបរាង",
@@ -696,6 +702,8 @@ const VI: Dictionary = {
   stopLivePreview: "Dừng xem trước",
   scrollPrev: "Cuộn về trước",
   scrollNext: "Cuộn tiếp",
+  loadMore: "Tải thêm",
+  loadingMore: "Đang tải…",
 
   savedOnDevice: "Lưu trên thiết bị này",
   themeLabel: "Giao diện",
@@ -895,6 +903,8 @@ const ZH: Dictionary = {
   stopLivePreview: "停止预览",
   scrollPrev: "向左滚动",
   scrollNext: "向右滚动",
+  loadMore: "加载更多",
+  loadingMore: "正在加载…",
 
   savedOnDevice: "仅保存在此设备",
   themeLabel: "外观",

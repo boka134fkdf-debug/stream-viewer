@@ -943,6 +943,14 @@
   background: var(--surface-2);
 }
 
+.playlist__more-row {
+  padding-top: 6px;
+}
+
+.playlist__more {
+  justify-content: center;
+}
+
 .playlist__item--current {
   background: var(--accent-soft);
 }

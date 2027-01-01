@@ -212,6 +212,9 @@ interface Props {
   durations: Durations;
   progress?: ProgressMap;
   favorites?: Favorites;
+  hasMore?: boolean;
+  loadingMore?: boolean;
+  onLoadMore?: () => void;
   onSelect: (item: StreamItem) => void;
   onToggleFavorite?: (id: string) => void;
   onDelete?: (item: StreamItem) => void;
@@ -228,6 +231,9 @@ export default function StreamList({
   durations,
   progress = {},
   favorites = {},
+  hasMore = false,
+  loadingMore = false,
+  onLoadMore,
   onSelect,
   onToggleFavorite,
   onDelete,
@@ -285,18 +291,22 @@ export default function StreamList({
 
   useEffect(() => {
     const sentinel = sentinelRef.current;
-    if (!sentinel || currentPage >= pageCount) return;
+    if (!sentinel) return;
+    if (currentPage >= pageCount && !(hasMore && !loadingMore && onLoadMore)) return;
     const observer = new IntersectionObserver(
       (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
+        if (!entries.some((entry) => entry.isIntersecting)) return;
+        if (currentPage < pageCount) {
           setPage((current) => Math.min(current + 1, pageCount));
+        } else if (hasMore && !loadingMore && onLoadMore) {
+          onLoadMore();
         }
       },
       { rootMargin: "320px 0px" }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [currentPage, pageCount]);
+  }, [currentPage, pageCount, hasMore, loadingMore, onLoadMore]);
 
   const activeFilterCount = (label !== "all" ? 1 : 0) + (hideWatched ? 1 : 0) + (onlySaved ? 1 : 0) + (query.trim() ? 1 : 0);
 
@@ -504,8 +514,16 @@ export default function StreamList({
                 );
               })}
             </ul>
-            {currentPage < pageCount && (
-              <div ref={sentinelRef} className="list__sentinel" role="status" aria-label="Loading more streams as you scroll" />
+            {(currentPage < pageCount || hasMore) && (
+              <div ref={sentinelRef} className="list__sentinel" role="status" aria-label={t.loadingMore} />
+            )}
+            {hasMore && onLoadMore && (
+              <div className="list__more">
+                <button type="button" className="btn" disabled={loadingMore} onClick={onLoadMore}>
+                  {loadingMore && <span className="spinner spinner--sm" aria-hidden="true" />}
+                  <span>{loadingMore ? t.loadingMore : t.loadMore}</span>
+                </button>
+              </div>
             )}
           </div>
         )}
