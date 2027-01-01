@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { useRouter } from "next/navigation";
-import { API_BASE, apiFetch, AuthError, proxyPath, vlcLink, withToken, type StreamItem } from "../lib/api";
+import { API_BASE, apiFetch, AuthError, libraryHref, proxyPath, vlcLink, watchHref, withToken, type StreamItem } from "../lib/api";
 import { formatDuration, loadDurations, saveDuration, type Durations } from "../lib/durations";
 import { DEFAULT_SETTINGS, loadSettings, saveSettings, type Settings } from "../lib/settings";
 import { loadWatched, markWatched, type Watched } from "../lib/watched";
@@ -142,12 +141,13 @@ function clearCachedStreams() {
   } catch {}
 }
 
-export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
+export default function Viewer({ token, screen: initialScreen, onAuthFail, onLock }: Props) {
   const { t } = useI18n();
-  const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
   const { state, actions } = usePlayer(videoRef, token);
 
+  const [currentScreen, setCurrentScreen] = useState<Screen>(initialScreen);
+  const libraryScrollYRef = useRef(0);
   const [items, setItems] = useState<StreamItem[]>([]);
   const [apiPage, setApiPage] = useState(1);
   const [hasMore, setHasMore] = useState(false);
@@ -161,17 +161,13 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const [listError, setListError] = useState("");
   const [active, setActive] = useState<StreamItem | null>(null);
   const [requestedId, setRequestedId] = useState<string | null>(null);
-  const [openingVideo, setOpeningVideo] = useState<StreamItem | null>(null);
   const [theater, setTheater] = useState(false);
   const [activeNav, setActiveNav] = useState<"home" | "streams">("home");
   const autoSelectRef = useRef(false);
-  const openingVideoRef = useRef(false);
-  const openingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const openingPanelRef = useRef<HTMLElement>(null);
 
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
   useWakeLock(
-    screen === "player" &&
+    currentScreen === "player" &&
       settings.keepAwake &&
       (state.phase === "playing" || state.phase === "buffering" || state.phase === "loading")
   );
@@ -194,9 +190,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const syncProgressRef = useRef<HTMLElement>(null);
   const deleteModalRef = useRef<HTMLElement>(null);
   const syncBlocking = syncProgress?.status === "queued" || syncProgress?.status === "running";
-  const openingBlocking = !!openingVideo && !syncBlocking;
-  const deleteBlocking = !!pendingDelete && !syncBlocking && !openingBlocking;
-  const pageBlocking = syncBlocking || openingBlocking || deleteBlocking;
+  const deleteBlocking = !!pendingDelete && !syncBlocking;
+  const pageBlocking = syncBlocking || deleteBlocking;
 
   useEffect(() => {
     setSettings(loadSettings());
@@ -204,13 +199,13 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     setFavorites(loadFavorites());
     setProgressMap(loadProgress());
     // Warm up the hls.js chunk early so both playback and card hover previews start without JS delay.
-    if (screen === "player") {
+    if (currentScreen === "player") {
       void loadHls();
     } else {
       const warm = setTimeout(() => void loadHls(), 1200);
       return () => clearTimeout(warm);
     }
-  }, [screen]);
+  }, [currentScreen]);
 
   const handleToggleFavorite = useCallback((id: string) => {
     setFavorites(toggleFavorite(id));
@@ -231,6 +226,50 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     setDeleteError("");
   }, [deleting]);
 
+  const goLibrary = useCallback(
+    (pushHistory = true) => {
+      ticketRef.current++;
+      smartSyncRequestRef.current++;
+      setSmartSync(null);
+      actions.reset();
+      setActive(null);
+      setPreviewSrc(null);
+      setRequestedId(null);
+      setTheater(false);
+      autoSelectRef.current = false;
+      if (pushHistory && typeof window !== "undefined") {
+        const target = libraryHref();
+        if (window.location.pathname !== target || window.location.search) {
+          window.history.pushState({ screen: "library" }, "", target);
+        }
+      }
+      setCurrentScreen("library");
+      if (typeof window !== "undefined") {
+        requestAnimationFrame(() => window.scrollTo(0, libraryScrollYRef.current));
+      }
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [actions]
+  );
+
+  // Browser Back / Forward and iOS Safari edge-swipe navigation.
+  useEffect(() => {
+    const onPopState = () => {
+      const isWatch = /\/watch\/?$/i.test(window.location.pathname);
+      if (!isWatch) {
+        goLibrary(false);
+        return;
+      }
+      const id = new URLSearchParams(window.location.search).get("id");
+      autoSelectRef.current = false;
+      setRequestedId(id);
+      setCurrentScreen("player");
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, [goLibrary]);
+
   const confirmDelete = useCallback(async () => {
     if (!pendingDelete || deleting) return;
     const id = String(pendingDelete.id);
@@ -250,8 +289,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       setProgressMap(clearProgress(id));
       setFavorites(removeFavorite(id));
       setPendingDelete(null);
-      if (screen === "player" && active && String(active.id) === id) {
-        router.push("/");
+      if (currentScreen === "player" && active && String(active.id) === id) {
+        goLibrary(true);
       }
     } catch (err) {
       if (err instanceof AuthError) {
@@ -263,7 +302,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     } finally {
       setDeleting(false);
     }
-  }, [pendingDelete, deleting, token, screen, active, router]);
+  }, [pendingDelete, deleting, token, currentScreen, active, goLibrary]);
 
   useEffect(() => {
     if (!deleteBlocking) return;
@@ -281,24 +320,16 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
     document.body.style.overflow = "hidden";
     document.documentElement.style.overflow = "hidden";
     if (syncBlocking) syncProgressRef.current?.focus();
-    else if (openingBlocking) openingPanelRef.current?.focus();
     else if (deleteBlocking) deleteModalRef.current?.focus();
     return () => {
       document.body.style.overflow = previousOverflow;
       document.documentElement.style.overflow = previousDocumentOverflow;
     };
-  }, [pageBlocking, syncBlocking, openingBlocking, deleteBlocking]);
-
-  useEffect(
-    () => () => {
-      if (openingTimeoutRef.current) clearTimeout(openingTimeoutRef.current);
-    },
-    []
-  );
+  }, [pageBlocking, syncBlocking, deleteBlocking]);
 
   // Track active nav section on library screen and bind "/" to quick search.
   useEffect(() => {
-    if (screen !== "library") return;
+    if (currentScreen !== "library") return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "/" || e.metaKey || e.ctrlKey || e.altKey) return;
       const target = e.target as HTMLElement | null;
@@ -329,7 +360,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
       window.removeEventListener("keydown", onKeyDown);
       observer.disconnect();
     };
-  }, [screen]);
+  }, [currentScreen]);
 
   const [durations, setDurations] = useState<Durations>({});
   useEffect(() => setDurations(loadDurations()), []);
@@ -665,19 +696,16 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [loadStreams]);
 
   useEffect(() => {
-    if (screen !== "library" || listState !== "ready" || !items.length || startupCheckRef.current) return;
+    if (currentScreen !== "library" || listState !== "ready" || !items.length || startupCheckRef.current) return;
     startupCheckRef.current = true;
     void checkLibraryOnStartup(items[0]);
-  }, [screen, listState, items, checkLibraryOnStartup]);
+  }, [currentScreen, listState, items, checkLibraryOnStartup]);
 
   useEffect(() => {
-    if (screen === "player") {
+    if (currentScreen === "player" && !autoSelectRef.current) {
       setRequestedId(new URLSearchParams(window.location.search).get("id"));
-      openingVideoRef.current = false;
-      setOpeningVideo(null);
-      if (openingTimeoutRef.current) clearTimeout(openingTimeoutRef.current);
     }
-  }, [screen]);
+  }, [currentScreen]);
 
   const select = useCallback(
     async (item: StreamItem, preResolved: PreparedStream | null = null, resumeOverride?: number) => {
@@ -766,7 +794,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   selectRef.current = select;
 
   useEffect(() => {
-    if (screen !== "player" || listState !== "ready" || !requestedId || autoSelectRef.current) return;
+    if (currentScreen !== "player" || listState !== "ready" || !requestedId || autoSelectRef.current) return;
     const existing = items.find((stream) => String(stream.id) === requestedId);
     if (existing) {
       autoSelectRef.current = true;
@@ -795,59 +823,35 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         actions.fail(err instanceof Error ? err.message : String(err));
       }
     })();
-  }, [screen, listState, requestedId, items, select, token, actions]);
+  }, [currentScreen, listState, requestedId, items, select, token, actions]);
 
   const openPlayer = useCallback(
-    async (item: StreamItem) => {
-      if (openingVideoRef.current) return;
-      openingVideoRef.current = true;
-      setOpeningVideo(item);
-      void loadHls(); // warm up hls.js chunk in parallel with /prepare
-      let navigationRequested = false;
-      try {
-        const prepared = await prepareSelectedStream(item);
-        if (!prepared) return;
-        rememberPreparedStream(String(item.id), prepared);
-        router.push(`/watch/?id=${encodeURIComponent(String(item.id))}`);
-        navigationRequested = true;
-        openingTimeoutRef.current = setTimeout(() => {
-          if (screen !== "library" || !openingVideoRef.current) return;
-          openingVideoRef.current = false;
-          setOpeningVideo(null);
-          setSmartSync({ item, status: "error", message: "The player did not open. Please try selecting the video again." });
-        }, 30_000);
-      } catch (err) {
-        setSmartSync({
-          item,
-          status: "error",
-          message: err instanceof Error ? err.message : String(err),
-        });
-      } finally {
-        if (!navigationRequested) {
-          openingVideoRef.current = false;
-          setOpeningVideo(null);
-        }
+    (item: StreamItem) => {
+      const id = String(item.id);
+      libraryScrollYRef.current = window.scrollY;
+      void loadHls();
+      autoSelectRef.current = true;
+      setRequestedId(id);
+      if (typeof window !== "undefined") {
+        window.history.pushState({ screen: "player", id }, "", watchHref(id));
       }
+      setCurrentScreen("player");
+      window.scrollTo(0, 0);
+      void select(item);
     },
-    [prepareSelectedStream, router, screen]
+    [select]
   );
 
   const selectFromPlaylist = useCallback(
-    async (item: StreamItem) => {
-      if (openingVideoRef.current) return;
-      openingVideoRef.current = true;
-      setOpeningVideo(item);
-      try {
-        const prepared = await prepareSelectedStream(item);
-        if (!prepared) return;
-        router.replace(`/watch/?id=${encodeURIComponent(String(item.id))}`);
-        await select(item, prepared);
-      } finally {
-        openingVideoRef.current = false;
-        setOpeningVideo(null);
+    (item: StreamItem) => {
+      const id = String(item.id);
+      setRequestedId(id);
+      if (typeof window !== "undefined") {
+        window.history.replaceState({ screen: "player", id }, "", watchHref(id));
       }
+      void select(item);
     },
-    [prepareSelectedStream, router, select]
+    [select]
   );
 
   const durationOf = (i: StreamItem) => i.duration ?? durations[String(i.id)];
@@ -887,15 +891,15 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
 
   return (
     <main
-      className={`app page-enter${screen === "library" ? " app--library" : " app--player"}${theater ? " app--theater" : ""}`}
+      className={`app page-enter${currentScreen === "library" ? " app--library" : " app--player"}${theater ? " app--theater" : ""}`}
       id="home"
     >
       <div className="app__content" inert={pageBlocking ? true : undefined}>
         <header className="topbar">
           <div className="topbar__inner">
             <div className="topbar__left">
-              {screen === "player" ? (
-                <button type="button" className="btn btn--ghost topbar__back" onClick={() => router.push("/")}>
+              {currentScreen === "player" ? (
+                <button type="button" className="btn btn--ghost topbar__back" onClick={() => goLibrary(true)}>
                   <ArrowLeftIcon size={17} />
                   <span>{t.library}</span>
                 </button>
@@ -908,7 +912,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                 </button>
               )}
 
-              {screen === "library" && (
+              {currentScreen === "library" && (
                 <nav className="topbar__nav" aria-label={t.primaryNavLabel}>
                   <button
                     type="button"
@@ -931,7 +935,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               )}
             </div>
 
-            {screen === "player" && (
+            {currentScreen === "player" && (
               <div className="topbar__crumb" aria-hidden="true">
                 <span className="topbar__crumb-brand">Stream Viewer</span>
                 <span className="topbar__crumb-sep">/</span>
@@ -940,7 +944,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             )}
 
             <div className="topbar__right">
-              {screen === "library" && (
+              {currentScreen === "library" && (
                 <button
                   type="button"
                   className="topbar__search-trigger"
@@ -978,7 +982,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           </div>
         </header>
 
-        {screen === "library" && (
+        {currentScreen === "library" && (
           <>
             <FeaturedHero
               items={items}
@@ -1023,7 +1027,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               {smartSync.status === "error" ? (
                 <button
                   type="button"
-                  onClick={() => (screen === "library" ? void openPlayer(smartSync.item) : void select(smartSync.item))}
+                  onClick={() => (currentScreen === "library" ? openPlayer(smartSync.item) : void select(smartSync.item))}
                 >
                   {t.retry}
                 </button>
@@ -1036,8 +1040,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           </div>
         )}
 
-        <div className={`layout layout--${screen}${theater ? " layout--theater" : ""}`}>
-          {screen === "player" ? (
+        <div className={`layout layout--${currentScreen}${theater ? " layout--theater" : ""}`}>
+          {currentScreen === "player" ? (
             <>
               <div className="player-col">
                 <Player
@@ -1100,7 +1104,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           )}
         </div>
 
-        {screen === "library" && (
+        {currentScreen === "library" && (
           <BottomNav
             activeTab={activeNav}
             onHome={scrollHome}
@@ -1152,23 +1156,6 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               <span>{deleting ? t.deleting : t.deleteAction}</span>
             </button>
           </div>
-        </aside>
-      )}
-
-      {openingBlocking && openingVideo && (
-        <aside
-          className="video-opening"
-          ref={openingPanelRef}
-          tabIndex={-1}
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="video-opening-title"
-          aria-describedby="video-opening-message"
-        >
-          <span className="spinner" aria-hidden="true" />
-          <span className="eyebrow">{t.preparingStream}</span>
-          <strong id="video-opening-title">{openingVideo.title || t.preparingStream}</strong>
-          <span id="video-opening-message">{t.checkingOpening}</span>
         </aside>
       )}
 

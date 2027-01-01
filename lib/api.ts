@@ -1,5 +1,9 @@
 export const API_BASE = (process.env.NEXT_PUBLIC_API_BASE || "").replace(/\/$/, "");
+export const BASE_PATH = (process.env.NEXT_PUBLIC_BASE_PATH || "").replace(/\/$/, "");
 export const TOKEN_KEY = "stream_viewer_token";
+
+export const libraryHref = () => `${BASE_PATH}/`;
+export const watchHref = (id: string) => `${BASE_PATH}/watch/?id=${encodeURIComponent(id)}`;
 
 export type StreamItem = {
   id: string | number;

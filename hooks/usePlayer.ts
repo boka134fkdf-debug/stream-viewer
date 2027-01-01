@@ -482,11 +482,20 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
     [teardown]
   );
 
+  /** Stop playback, tear down hls.js / video, and return to idle state (used when navigating back to library). */
+  const reset = useCallback(() => {
+    attemptRef.current++;
+    activeRef.current = false;
+    hasPlayedRef.current = false;
+    teardown();
+    setState(INITIAL);
+  }, [teardown]);
+
   const getExternalUrl = useCallback(() => externalUrlRef.current, []);
 
   const actions = useMemo(
-    () => ({ play, begin, fail, resume, getDebug, getExternalUrl, openExternal }),
-    [play, begin, fail, resume, getDebug, getExternalUrl, openExternal]
+    () => ({ play, begin, fail, resume, reset, getDebug, getExternalUrl, openExternal }),
+    [play, begin, fail, resume, reset, getDebug, getExternalUrl, openExternal]
   );
   return { state, actions };
 }
