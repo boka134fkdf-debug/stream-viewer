@@ -144,6 +144,7 @@ export interface Dictionary {
 
   // Player & Controls
   noStreamSelected: string;
+  linkExpiredRefreshing: string;
   playing: string;
   playbackFailed: string;
   openedInVlc: string;
@@ -343,6 +344,7 @@ const EN: Dictionary = {
   alreadySyncingWait: "A sync is already in progress. Waiting for fresh segments…",
 
   noStreamSelected: "No stream selected",
+  linkExpiredRefreshing: "Stream link expired — refreshing and resuming…",
   playing: "Playing",
   playbackFailed: "Playback failed",
   openedInVlc: "Opened in VLC",
@@ -541,6 +543,7 @@ const KM: Dictionary = {
   alreadySyncingWait: "កំពុងធ្វើសមកាលកម្មរួចហើយ។ សូមរង់ចាំបន្តិច…",
 
   noStreamSelected: "មិនទាន់ជ្រើសវីដេអូ",
+  linkExpiredRefreshing: "តំណភ្ជាប់វីដេអូផុតកំណត់ — កំពុងធ្វើបច្ចុប្បន្នភាព និងបន្តចាក់…",
   playing: "កំពុងចាក់",
   playbackFailed: "មិនអាចចាក់បានទេ",
   openedInVlc: "បានបើកក្នុង VLC",
@@ -739,6 +742,7 @@ const VI: Dictionary = {
   alreadySyncingWait: "Đang có tiến trình đồng bộ. Chờ chút nhé…",
 
   noStreamSelected: "Chưa chọn video",
+  linkExpiredRefreshing: "Liên kết đã hết hạn — đang làm mới và phát tiếp…",
   playing: "Đang phát",
   playbackFailed: "Phát thất bại",
   openedInVlc: "Đã mở bằng VLC",
@@ -937,6 +941,7 @@ const ZH: Dictionary = {
   alreadySyncingWait: "正在同步中，请稍候…",
 
   noStreamSelected: "未选择影片",
+  linkExpiredRefreshing: "播放链接已过期 — 正在刷新并继续播放…",
   playing: "正在播放",
   playbackFailed: "播放失败",
   openedInVlc: "已在 VLC 中打开",

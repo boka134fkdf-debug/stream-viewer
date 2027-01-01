@@ -540,6 +540,19 @@ async function handleProxy(
     ...(cfOpts ? { cf: cfOpts } : {}),
   } as RequestInit);
   if (!upstream.ok && upstream.status !== 206) {
+    if (EXPIRED_STATUSES.has(upstream.status)) {
+      return new Response(
+        JSON.stringify({
+          error: `Upstream ${upstream.status}`,
+          expired: true,
+          upstream_status: upstream.status,
+        }),
+        {
+          status: 502,
+          headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...corsHeaders(env) },
+        }
+      );
+    }
     return json(env, { error: `Upstream ${upstream.status}` }, 502);
   }
 
@@ -1296,11 +1309,13 @@ async function checkStreamAndMaybeSync(env: Env, streamId: string, syncAll: bool
 
   const pageUrl = await decryptUrl(item.url, env);
   if (!pageUrl) return json(env, { error: "Could not decrypt stream url." }, 400);
-  const segments = await fetchSegments(env, streamId, item);
+  // Always read the latest segments from the API so a finished sync is seen immediately.
+  const segments = await fetchSegments(env, streamId, null);
   if (!segments) return await startAutomaticSync(env, syncAll ? undefined : streamId);
   const playlistUrl = await decryptUrl(segments.segmentUrl, env);
   if (!playlistUrl) return json(env, { error: "Could not decrypt segmentUrl." }, 400);
   if (await isStreamExpired(env, playlistUrl, pageUrl)) {
+    invalidateStreamsCache(env);
     return await startAutomaticSync(env, syncAll ? undefined : streamId);
   }
   return json(env, { ready: true, child_url: playlistUrl, page_url: pageUrl });

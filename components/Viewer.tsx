@@ -161,6 +161,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const [deleteError, setDeleteError] = useState("");
   const smartSyncRequestRef = useRef(0);
   const startupCheckRef = useRef(false);
+  const autoRefreshRef = useRef<{ id: string; at: number } | null>(null);
+  const selectRef = useRef<((item: StreamItem, preResolved?: PreparedStream | null, resumeOverride?: number) => Promise<void>) | null>(null);
   const syncProgressRef = useRef<HTMLElement>(null);
   const deleteModalRef = useRef<HTMLElement>(null);
   const syncBlocking = syncProgress?.status === "queued" || syncProgress?.status === "running";
@@ -597,13 +599,14 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [screen]);
 
   const select = useCallback(
-    async (item: StreamItem, preResolved: PreparedStream | null = null) => {
+    async (item: StreamItem, preResolved: PreparedStream | null = null, resumeOverride?: number) => {
+      const id = String(item.id);
       const ticket = ++ticketRef.current;
       setActive(item);
       setPreviewSrc(null);
       actions.begin("Starting stream…");
       try {
-        const prepared = preResolved ?? takePreparedStream(String(item.id)) ?? (await prepareSelectedStream(item));
+        const prepared = preResolved ?? takePreparedStream(id) ?? (await prepareSelectedStream(item));
         if (ticket !== ticketRef.current) return;
         if (!prepared) {
           actions.fail("The stream could not be prepared. Check the sync status and try again.");
@@ -613,7 +616,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         let pageUrl = prepared.page_url ?? "";
         // Only hit /resolve if /prepare did not already return the decrypted playlist URL.
         if (!childUrl) {
-          const res = await apiFetch(token, `/api/streams/${encodeURIComponent(String(item.id))}/resolve`, {
+          const res = await apiFetch(token, `/api/streams/${encodeURIComponent(id)}/resolve`, {
             method: "POST",
           });
           const data = await res.json().catch(() => ({}));
@@ -628,29 +631,57 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         if (autoVlcRef.current) {
           const url = withToken(API_BASE + proxyPath(childUrl, pageUrl), token);
           actions.openExternal(url);
-          setWatched(markWatched(String(item.id)));
+          setWatched(markWatched(id));
           window.location.href = vlcLink(url);
           return;
         }
         setPreviewSrc({
-          key: String(item.id),
+          key: id,
           url: API_BASE + proxyPath(childUrl, pageUrl),
-          previewUrl: `${API_BASE}/api/streams/${encodeURIComponent(String(item.id))}/preview.m3u8`,
+          previewUrl: `${API_BASE}/api/streams/${encodeURIComponent(id)}/preview.m3u8`,
         });
-        const saved = progressRef.current[String(item.id)];
+        const startPosition =
+          resumeOverride && resumeOverride > 2 ? resumeOverride : progressRef.current[id]?.time;
         await actions.play({
           childUrl,
           referer: pageUrl,
           preferNative: isUhd(item),
-          startPosition: saved?.time,
+          startPosition,
+          onExpired: (resumeAt: number) => {
+            if (ticket !== ticketRef.current) return;
+            const prev = autoRefreshRef.current;
+            // Limit automatic recovery to once per stream every 5 minutes to prevent loops.
+            if (prev && prev.id === id && Date.now() - prev.at < 5 * 60_000) {
+              actions.fail("Stream link expired. Try again or sync from Settings.");
+              return;
+            }
+            autoRefreshRef.current = { id, at: Date.now() };
+            const dur = videoRef.current?.duration || item.duration || 0;
+            if (resumeAt > 2 && Number.isFinite(dur) && dur > 0) {
+              setProgressMap(saveProgress(id, resumeAt, dur));
+            }
+            void (async () => {
+              const refreshTicket = ++ticketRef.current;
+              actions.begin(t.linkExpiredRefreshing);
+              const fresh = await prepareSelectedStream(item);
+              if (refreshTicket !== ticketRef.current) return;
+              if (!fresh) {
+                actions.fail("The stream could not be refreshed. Check the sync status and try again.");
+                return;
+              }
+              await selectRef.current?.(item, fresh, resumeAt);
+            })();
+          },
         });
       } catch (err) {
         if (err instanceof AuthError) return authFailRef.current();
         if (ticket === ticketRef.current) actions.fail(err instanceof Error ? err.message : String(err));
       }
     },
-    [token, actions, prepareSelectedStream]
+    [token, actions, prepareSelectedStream, t.linkExpiredRefreshing]
   );
+
+  selectRef.current = select;
 
   useEffect(() => {
     if (screen !== "player" || listState !== "ready" || !requestedId || autoSelectRef.current) return;

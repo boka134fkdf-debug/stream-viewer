@@ -31,6 +31,8 @@ export interface PlayRequest {
   preferNative: boolean;
   /** Optional resume timestamp in seconds. */
   startPosition?: number;
+  /** Called once when an upstream 401/403/410 expired-link error stops playback mid-stream. */
+  onExpired?: (resumeAt: number) => void;
 }
 
 function av1Mse(): string {
@@ -78,6 +80,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   const hlsRef = useRef<Hls | null>(null);
   const attemptRef = useRef(0);
   const activeRef = useRef(false);
+  const hasPlayedRef = useRef(false);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastHlsErrorRef = useRef("");
   const bufferCodecsRef = useRef("");
@@ -113,6 +116,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
     if (!v) return;
     const onPlaying = () => {
       if (!activeRef.current) return;
+      hasPlayedRef.current = true;
       clearWatchdog();
       setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false, ended: false }));
     };
@@ -168,9 +172,22 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   );
 
   const startNative = useCallback(
-    (video: HTMLVideoElement, proxied: string, fail: Fail, startPosition?: number) => {
+    (
+      video: HTMLVideoElement,
+      proxied: string,
+      fail: Fail,
+      startPosition?: number,
+      onExpiredHit?: (resumeAt: number) => void
+    ) => {
       video.disableRemotePlayback = false;
-      video.onerror = () => fail(MEDIA_ERRORS[video.error?.code ?? 0] ?? "Native player error");
+      video.onerror = () => {
+        const code = video.error?.code ?? 0;
+        if (onExpiredHit && (hasPlayedRef.current || code === 2 || code === 4)) {
+          onExpiredHit(Math.max(0, video.currentTime || 0));
+          return;
+        }
+        fail(MEDIA_ERRORS[code] ?? "Native player error");
+      };
       if (startPosition && startPosition > 5) {
         const applyResume = () => {
           if (Number.isFinite(video.duration) && startPosition < video.duration - 5) {
@@ -196,7 +213,8 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       proxied: string,
       fail: Fail,
       arm: () => void,
-      startPosition?: number
+      startPosition?: number,
+      onExpiredHit?: (resumeAt: number) => void
     ) => {
       // Required by Apple's ManagedMediaSource spec on iOS Safari so playback does not stall.
       if (isApple()) video.disableRemotePlayback = true;
@@ -221,6 +239,28 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       hlsRef.current = hls;
       let netRetries = 0;
       let mediaRecoveries = 0;
+      let expiredHits = 0;
+
+      const isExpiredHlsError = (data: {
+        type: string;
+        response?: { code?: number; text?: string };
+        networkDetails?: unknown;
+      }): boolean => {
+        if (data.type !== HlsCtor.ErrorTypes.NETWORK_ERROR) return false;
+        const code = data.response?.code;
+        if (code === 403 || code === 410) return true;
+        if (code === 502) {
+          const text =
+            data.response?.text ||
+            ((data.networkDetails as XMLHttpRequest | undefined)?.responseText ?? "");
+          return /Upstream\s+(401|403|410)|"expired"\s*:\s*true/i.test(text);
+        }
+        return false;
+      };
+
+      hls.on(HlsCtor.Events.FRAG_LOADED, () => {
+        expiredHits = 0;
+      });
 
       hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
         arm(); // playlist loaded: give segments a fresh window to arrive
@@ -243,6 +283,15 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         }${data.fatal ? " (fatal)" : ""}${d.mimeType ? ` mime=${d.mimeType}` : ""}${
           d.error?.message ? ` msg=${d.error.message}` : ""
         }`;
+
+        if (isExpiredHlsError(data)) {
+          expiredHits++;
+          if (onExpiredHit && (data.fatal || expiredHits >= 2)) {
+            onExpiredHit(Math.max(0, video.currentTime || 0));
+            return;
+          }
+        }
+
         if (!data.fatal) return;
 
         if (
@@ -285,6 +334,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       const attempt = ++attemptRef.current;
       teardown();
       activeRef.current = true;
+      hasPlayedRef.current = false;
       lastHlsErrorRef.current = "";
       bufferCodecsRef.current = "";
       setState({ phase: "loading", message: "Preparing player…", engine: null, needsTap: false });
@@ -338,10 +388,20 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
           watchdogRef.current = setTimeout(() => fail("Playback did not start"), START_TIMEOUT_MS);
         };
 
+        const onExpiredHit = req.onExpired
+          ? (resumeAt: number) => {
+              if (attempt !== attemptRef.current) return;
+              attemptRef.current++;
+              activeRef.current = false;
+              teardown();
+              req.onExpired!(resumeAt);
+            }
+          : undefined;
+
         setState({ phase: "loading", message: "Loading stream…", engine, needsTap: false, ended: false });
         arm();
-        if (engine === "native") startNative(video, proxied, fail, req.startPosition);
-        else if (HlsCtor) startHlsJs(HlsCtor, video, proxied, fail, arm, req.startPosition);
+        if (engine === "native") startNative(video, proxied, fail, req.startPosition, onExpiredHit);
+        else if (HlsCtor) startHlsJs(HlsCtor, video, proxied, fail, arm, req.startPosition, onExpiredHit);
       };
       runEngine(0);
     },
