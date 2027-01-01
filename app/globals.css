@@ -8,7 +8,7 @@
   color-scheme: dark;
 
   /* Type */
-  --font: var(--font-inter), -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+  --font: var(--font-inter), var(--font-khmer), -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", Roboto, sans-serif;
 
   /* Layout */
   --container: 1320px;
@@ -23,6 +23,7 @@
 
   /* Motion */
   --ease: cubic-bezier(0.2, 0, 0, 1);
+  --spring: cubic-bezier(0.22, 1, 0.36, 1);
   --t-fast: 140ms;
   --t-base: 200ms;
   --t-slow: 320ms;
@@ -50,6 +51,18 @@
   --shadow-float: 0 12px 40px rgba(0, 0, 0, 0.5);
   --skeleton-a: #1a1a1d;
   --skeleton-b: #242428;
+
+  /* Optical Liquid Glass material (Apple iOS 26 style — floating chrome only) */
+  --lg-bg: rgba(24, 24, 28, 0.58);
+  --lg-bg-elevated: rgba(28, 28, 34, 0.68);
+  --lg-bg-pill: rgba(255, 255, 255, 0.09);
+  --lg-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.14) 0%, rgba(255, 255, 255, 0.02) 48%, rgba(255, 255, 255, 0) 100%);
+  --lg-border: rgba(255, 255, 255, 0.14);
+  --lg-border-top: rgba(255, 255, 255, 0.28);
+  --lg-specular: inset 0 1px 0 rgba(255, 255, 255, 0.24), inset 0 -0.5px 0 rgba(255, 255, 255, 0.06);
+  --lg-shadow: 0 14px 36px rgba(0, 0, 0, 0.42), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --lg-filter: blur(26px) saturate(190%);
+  --lg-filter-pill: blur(16px) saturate(170%);
 }
 
 html[data-theme="light"] {
@@ -76,6 +89,29 @@ html[data-theme="light"] {
   --shadow-float: 0 12px 40px rgba(27, 26, 23, 0.18);
   --skeleton-a: #ebe8e1;
   --skeleton-b: #f3f1ec;
+
+  --lg-bg: rgba(248, 247, 244, 0.64);
+  --lg-bg-elevated: rgba(255, 255, 255, 0.72);
+  --lg-bg-pill: rgba(255, 255, 255, 0.62);
+  --lg-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.7) 0%, rgba(255, 255, 255, 0.18) 50%, rgba(255, 255, 255, 0) 100%);
+  --lg-border: rgba(27, 26, 23, 0.11);
+  --lg-border-top: rgba(255, 255, 255, 0.92);
+  --lg-specular: inset 0 1px 0 rgba(255, 255, 255, 0.95), inset 0 -0.5px 0 rgba(27, 26, 23, 0.06);
+  --lg-shadow: 0 12px 32px rgba(27, 26, 23, 0.14), 0 2px 6px rgba(27, 26, 23, 0.06);
+}
+
+/* Solid surface option — disables optical refraction blur cleanly. */
+html[data-surface="solid"] {
+  --lg-bg: var(--surface-1);
+  --lg-bg-elevated: var(--surface-1);
+  --lg-bg-pill: var(--surface-2);
+  --lg-sheen: none;
+  --lg-border: var(--line);
+  --lg-border-top: var(--line-strong);
+  --lg-specular: none;
+  --lg-shadow: var(--shadow-float);
+  --lg-filter: none;
+  --lg-filter-pill: none;
 }
 
 /* ---------- Reset ---------- */
@@ -114,6 +150,20 @@ h1, h2, h3 {
   font-weight: 600;
   letter-spacing: -0.01em;
   line-height: 1.2;
+}
+
+/* Khmer glyphs carry stacked subscripts — give generous vertical rhythm so nothing clips. */
+html[lang="km"] body {
+  line-height: 1.65;
+}
+
+html[lang="km"] h1,
+html[lang="km"] h2,
+html[lang="km"] h3,
+html[lang="km"] .hero__title,
+html[lang="km"] .section-title {
+  line-height: 1.42;
+  letter-spacing: 0;
 }
 
 ul, ol {

@@ -297,3 +297,47 @@ export function TrashIcon({ size = 15, ...props }: IconProps) {
     </StrokeIcon>
   );
 }
+
+export function ShuffleIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <StrokeIcon size={size} {...props}>
+      <path d="M16 3h5v5" />
+      <path d="M4 20 21 3" />
+      <path d="M21 16v5h-5" />
+      <path d="m15 15 6 6" />
+      <path d="M4 4l5 5" />
+    </StrokeIcon>
+  );
+}
+
+export function MoonIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <StrokeIcon size={size} {...props}>
+      <path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11Z" />
+    </StrokeIcon>
+  );
+}
+
+export function RepeatIcon({ size = 16, ...props }: IconProps) {
+  return (
+    <StrokeIcon size={size} {...props}>
+      <path d="m17 2 4 4-4 4" />
+      <path d="M3 11V9a3 3 0 0 1 3-3h15" />
+      <path d="m7 22-4-4 4-4" />
+      <path d="M21 13v2a3 3 0 0 1-3 3H3" />
+    </StrokeIcon>
+  );
+}
+
+export function AspectIcon({ size = 18, filled = false, ...props }: IconProps & { filled?: boolean }) {
+  return (
+    <StrokeIcon size={size} {...props}>
+      <rect x="2.5" y="5" width="19" height="14" rx="2.5" />
+      {filled ? (
+        <path d="M6.5 9.5h3M6.5 9.5v3M17.5 14.5h-3M17.5 14.5v-3" />
+      ) : (
+        <rect x="6.5" y="8.5" width="11" height="7" rx="1.2" opacity="0.65" />
+      )}
+    </StrokeIcon>
+  );
+}

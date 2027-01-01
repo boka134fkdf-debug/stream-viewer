@@ -3,6 +3,7 @@
 import { useMemo, useRef } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 import { formatDuration } from "../lib/durations";
+import { useI18n } from "../lib/i18n";
 import { progressFraction, type ProgressMap } from "../lib/progress";
 import { FilmIcon } from "./Brand";
 import CardLivePreview from "./CardLivePreview";
@@ -34,6 +35,7 @@ function ContinueCard({
   onPlay: (item: StreamItem) => void;
   onDismiss: (id: string) => void;
 }) {
+  const { t } = useI18n();
   const id = String(item.id);
   const cardRef = useRef<HTMLElement>(null);
   const { previewing, holding, shouldIgnoreClick, handleUnavailable, gestureProps } = useCardPreviewGesture(
@@ -54,7 +56,7 @@ function ContinueCard({
       <button
         type="button"
         className="rail-card__select"
-        aria-label={`Resume ${title} at ${formatDuration(time)}`}
+        aria-label={`${t.resume} ${title} ${formatDuration(time)}`}
         onClick={() => {
           if (shouldIgnoreClick()) return;
           onPlay(item);
@@ -74,11 +76,11 @@ function ContinueCard({
           )}
           {!previewing && (
             <span className="media-stage__badges">
-              <span className="pill-badge pill-badge--accent">Resume {formatDuration(time)}</span>
+              <span className="pill-badge pill-badge--accent">{t.resume} {formatDuration(time)}</span>
             </span>
           )}
           {!previewing && remaining > 0 && (
-            <span className="duration duration--overlay">{formatDuration(remaining)} left</span>
+            <span className="duration duration--overlay">{formatDuration(remaining)} {t.timeLeft}</span>
           )}
           {!previewing && (
             <span className="media-stage__play" aria-hidden="true">
@@ -93,7 +95,7 @@ function ContinueCard({
         <span className="rail-card__body">
           <span className="rail-card__title">{title}</span>
           <span className="rail-card__meta">
-            {Math.round(ratio * 100)}% watched · {item.label || item.resolution || "Stream"}
+            {Math.round(ratio * 100)}% {t.watchedPct} · {item.label || item.resolution || t.streamFallback}
           </span>
         </span>
       </button>
@@ -102,8 +104,8 @@ function ContinueCard({
         type="button"
         data-card-action="dismiss"
         className="card-corner-btn"
-        aria-label={`Remove ${title} from Continue Watching`}
-        title="Remove from Continue Watching"
+        aria-label={t.removeFromContinue}
+        title={t.removeFromContinue}
         onClick={() => onDismiss(id)}
       >
         <CloseIcon size={13} />
@@ -113,6 +115,7 @@ function ContinueCard({
 }
 
 export default function ContinueWatching({ items, token, progress, onPlay, onDismiss }: Props) {
+  const { t } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
 
   const entries = useMemo(() => {
@@ -134,21 +137,21 @@ export default function ContinueWatching({ items, token, progress, onPlay, onDis
     <section className="rail-section" id="continue" aria-labelledby="continue-title">
       <div className="section-head">
         <div>
-          <h2 className="section-title" id="continue-title">Continue watching</h2>
+          <h2 className="section-title" id="continue-title">{t.continueWatching}</h2>
         </div>
         {entries.length > 2 && (
           <div className="rail-controls">
-            <button type="button" className="icon-circle" aria-label="Scroll previous" onClick={() => scroll(-1)}>
+            <button type="button" className="icon-circle" aria-label={t.scrollPrev} onClick={() => scroll(-1)}>
               <ChevronLeftIcon size={18} />
             </button>
-            <button type="button" className="icon-circle" aria-label="Scroll next" onClick={() => scroll(1)}>
+            <button type="button" className="icon-circle" aria-label={t.scrollNext} onClick={() => scroll(1)}>
               <ChevronRightIcon size={18} />
             </button>
           </div>
         )}
       </div>
 
-      <div className="rail-track" ref={trackRef} role="list" aria-label="Continue watching">
+      <div className="rail-track" ref={trackRef} role="list" aria-label={t.continueWatching}>
         {entries.map(({ item, entry }) => (
           <ContinueCard
             key={String(item.id)}

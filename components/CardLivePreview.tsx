@@ -6,6 +6,7 @@ import { API_BASE, type StreamItem } from "../lib/api";
 import { isAppleMobile } from "../lib/device";
 import { loadHls } from "../lib/hls";
 import { readCachedFrames, type FrameSet } from "../lib/hlsFrames";
+import { useI18n } from "../lib/i18n";
 
 // Global coordinator: ensures only one card streams a live preview at a time.
 let activePreviewId: string | null = null;
@@ -43,6 +44,7 @@ interface Props {
  * so it starts fast on Windows/Android and works natively on iOS Safari for H.264/HEVC streams.
  */
 export default function CardLivePreview({ item, token, onUnavailable }: Props) {
+  const { t } = useI18n();
   const id = String(item.id);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [status, setStatus] = useState<"loading" | "playing" | "fallback">("loading");
@@ -225,10 +227,10 @@ export default function CardLivePreview({ item, token, onUnavailable }: Props) {
             <span className={"live-preview__dot" + (status === "loading" ? " live-preview__dot--loading" : "")} />
             <span>
               {status === "loading"
-                ? "Loading preview…"
+                ? t.loadingPreview
                 : status === "playing"
-                ? `Scene ${sceneIdx + 1}/3`
-                : "Slideshow"}
+                ? `${t.scene} ${sceneIdx + 1}/3`
+                : t.preview}
             </span>
           </span>
         </span>

@@ -5,6 +5,7 @@ import { withToken, type StreamItem } from "../lib/api";
 import { daysLeft, type Watched } from "../lib/watched";
 import { formatDuration, type Durations } from "../lib/durations";
 import type { Favorites } from "../lib/favorites";
+import { formatLocalizedDate, useI18n } from "../lib/i18n";
 import { progressFraction, type ProgressMap } from "../lib/progress";
 import { useCardPreviewGesture } from "../hooks/useCardPreviewGesture";
 import { FilmIcon } from "./Brand";
@@ -47,6 +48,7 @@ const StreamCard = memo(function StreamCard({
   onToggleFavorite?: (id: string) => void;
   onDelete?: (item: StreamItem) => void;
 }) {
+  const { lang, t } = useI18n();
   const id = String(item.id);
   const cardRef = useRef<HTMLLIElement>(null);
   const [imgFailed, setImgFailed] = useState(false);
@@ -139,14 +141,14 @@ const StreamCard = memo(function StreamCard({
           <span className="stream-card__title">{title}</span>
           <span className="stream-card__footer">
             <span className="stream-card__meta">
-              {[item.title && item.resolution ? item.resolution : "", item.created_at ? formatDate(item.created_at) : item.status || ""]
+              {[item.title && item.resolution ? item.resolution : "", item.created_at ? formatLocalizedDate(item.created_at, lang) : item.status || ""]
                 .filter(Boolean)
-                .join(" · ") || "Ready to stream"}
+                .join(" · ") || t.readyToStream}
             </span>
             {watchedUntil && (
               <span className="watched-pill" title={`Watched mark expires in ${daysLeft(watchedUntil)} day(s)`}>
                 <CheckIcon size={11} />
-                <span>Watched</span>
+                <span>{t.watched}</span>
               </span>
             )}
           </span>
@@ -159,8 +161,8 @@ const StreamCard = memo(function StreamCard({
             type="button"
             data-card-action="delete"
             className="card-icon-btn card-icon-btn--danger"
-            aria-label={`Delete ${title}`}
-            title={`Delete ${title}`}
+            aria-label={`${t.deleteBtn} ${title}`}
+            title={t.deleteBtn}
             onClick={() => onDelete(item)}
           >
             <TrashIcon size={13} />
@@ -171,7 +173,7 @@ const StreamCard = memo(function StreamCard({
             type="button"
             data-card-action="favorite"
             className={"card-icon-btn" + (isSaved ? " card-icon-btn--saved" : "")}
-            aria-label={isSaved ? `Remove ${title} from My List` : `Save ${title} to My List`}
+            aria-label={isSaved ? t.removeFromMyList : t.saveToMyList}
             aria-pressed={isSaved}
             onClick={() => onToggleFavorite(id)}
           >
@@ -182,12 +184,12 @@ const StreamCard = memo(function StreamCard({
           type="button"
           data-card-action="preview"
           className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
-          aria-label={`${previewing ? "Stop" : "Play"} live preview for ${title}`}
+          aria-label={previewing ? t.stopLivePreview : t.playLivePreview}
           aria-pressed={previewing}
           onClick={() => (previewing ? stopPreview() : startPreview())}
         >
           {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
-          <span>{previewing ? "Stop" : "Preview"}</span>
+          <span>{previewing ? t.stop : t.preview}</span>
         </button>
       </div>
 
@@ -231,6 +233,7 @@ export default function StreamList({
   onDelete,
   onReload,
 }: Props) {
+  const { t } = useI18n();
   const [query, setQuery] = useState("");
   const [label, setLabel] = useState("all");
   const [hideWatched, setHideWatched] = useState(false);
@@ -301,32 +304,32 @@ export default function StreamList({
     <section className="catalog" id="streams" aria-labelledby="catalog-title">
       <div className="section-head catalog__head">
         <div className="catalog__heading">
-          <p className="eyebrow">Press and hold a card for a live preview</p>
+          <p className="eyebrow">{t.holdPreviewHint}</p>
           <div className="catalog__title-row">
-            <h2 className="section-title" id="catalog-title">Library</h2>
+            <h2 className="section-title" id="catalog-title">{t.library}</h2>
             {listState === "ready" && (
               <span className="count-pill">
                 {visible.length}
-                {visible.length !== items.length ? ` of ${items.length}` : ""}
+                {visible.length !== items.length ? ` ${t.ofCount} ${items.length}` : ""}
               </span>
             )}
           </div>
         </div>
 
         <label className="sort-control">
-          <span className="sort-control__label">Sort</span>
+          <span className="sort-control__label">{t.sort}</span>
           <select
             className="sort-select"
             value={sortOrder}
-            aria-label="Sort streams"
+            aria-label={t.sort}
             onChange={(e) => {
               setSortOrder(e.target.value as SortOrder);
               setPage(1);
             }}
           >
-            <option value="default">Library order</option>
-            <option value="newest">Newest first</option>
-            <option value="title">Title A–Z</option>
+            <option value="default">{t.sortDefault}</option>
+            <option value="newest">{t.sortNewest}</option>
+            <option value="title">{t.sortTitle}</option>
           </select>
         </label>
       </div>
@@ -340,8 +343,8 @@ export default function StreamList({
             id="stream-search"
             className="input search-field__input"
             type="search"
-            placeholder="Search titles, quality or ID"
-            aria-label="Search streams"
+            placeholder={t.searchCatalogPlaceholder}
+            aria-label={t.searchStreamsLabel}
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
@@ -352,7 +355,7 @@ export default function StreamList({
             <button
               type="button"
               className="search-field__clear"
-              aria-label="Clear search"
+              aria-label={t.clearSearch}
               onClick={() => {
                 setQuery("");
                 setPage(1);
@@ -366,7 +369,7 @@ export default function StreamList({
         </div>
 
         {(labels.length > 1 || hasWatched || savedCount > 0) && (
-          <div className="chips" role="group" aria-label="Filter streams">
+          <div className="chips" role="group" aria-label={t.library}>
             {labels.length > 1 &&
               ["all", ...labels].map((l) => (
                 <button
@@ -379,7 +382,7 @@ export default function StreamList({
                     setPage(1);
                   }}
                 >
-                  {l === "all" ? "All qualities" : l}
+                  {l === "all" ? t.allQualities : l}
                 </button>
               ))}
             {savedCount > 0 && (
@@ -393,7 +396,7 @@ export default function StreamList({
                 }}
               >
                 <BookmarkIcon size={12} filled={onlySaved} />
-                <span>My List ({savedCount})</span>
+                <span>{t.myList} ({savedCount})</span>
               </button>
             )}
             {hasWatched && (
@@ -406,7 +409,7 @@ export default function StreamList({
                   setPage(1);
                 }}
               >
-                Unwatched only
+                {t.unwatchedOnly}
               </button>
             )}
             {activeFilterCount > 0 && (
@@ -421,7 +424,7 @@ export default function StreamList({
                   setPage(1);
                 }}
               >
-                Reset
+                {t.reset}
               </button>
             )}
           </div>
@@ -430,7 +433,7 @@ export default function StreamList({
 
       <div className="catalog__body">
         {listState === "loading" && (
-          <ul className="stream-cards" aria-busy="true" aria-label="Loading streams">
+          <ul className="stream-cards" aria-busy="true" aria-label={t.preparingLibrary}>
             {Array.from({ length: PAGE_SIZE }, (_, i) => (
               <li key={i} className="stream-skeleton">
                 <span className="skeleton-box stream-skeleton__poster" />
@@ -445,22 +448,20 @@ export default function StreamList({
 
         {listState === "error" && (
           <div className="empty-state" role="alert">
-            <p className="empty-state__title">Could not load your library</p>
+            <p className="empty-state__title">{t.loadErrorTitle}</p>
             <p className="muted">{listError}</p>
             <button type="button" className="btn btn--primary" onClick={onReload}>
               <RefreshIcon size={16} />
-              <span>Retry</span>
+              <span>{t.retry}</span>
             </button>
           </div>
         )}
 
         {listState === "ready" && visible.length === 0 && (
           <div className="empty-state">
-            <p className="empty-state__title">{items.length === 0 ? "Your library is empty" : "No matching streams"}</p>
+            <p className="empty-state__title">{items.length === 0 ? t.emptyLibrary : t.noMatchingStreams}</p>
             <p className="muted">
-              {items.length === 0
-                ? "Sync your library from Settings to load available videos."
-                : "Try clearing your search or switching quality filters."}
+              {items.length === 0 ? t.emptyLibraryHint : t.noMatchingHint}
             </p>
             {activeFilterCount > 0 && (
               <button
@@ -474,7 +475,7 @@ export default function StreamList({
                   setPage(1);
                 }}
               >
-                Clear filters
+                {t.clearFilters}
               </button>
             )}
           </div>

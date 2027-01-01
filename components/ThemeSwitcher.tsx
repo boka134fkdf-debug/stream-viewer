@@ -2,19 +2,16 @@
 
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { LANG_OPTIONS, useI18n } from "../lib/i18n";
 import type { Settings } from "../lib/settings";
 import { CloseIcon, SettingsIcon } from "./Icons";
 import SyncButton from "./SyncButton";
 
 export const THEME_KEY = "stream-viewer-theme";
+export const SURFACE_KEY = "stream-viewer-surface";
 
 type Pref = "system" | "light" | "dark";
-
-const OPTIONS: { id: Pref; label: string }[] = [
-  { id: "system", label: "System" },
-  { id: "light", label: "Light" },
-  { id: "dark", label: "Dark" },
-];
+type SurfacePref = "glass" | "solid";
 
 const BAR: Record<"light" | "dark", string> = { dark: "#0f0f11", light: "#f6f5f2" };
 
@@ -51,9 +48,17 @@ function applyTheme(pref: Pref) {
   syncThemeColorMeta(resolved);
 }
 
+function applySurface(next: SurfacePref) {
+  document.documentElement.dataset.surface = next;
+}
+
 function readPref(): Pref {
   const value = document.documentElement.dataset.themePref;
   return value === "light" || value === "dark" ? value : "system";
+}
+
+function readSurface(): SurfacePref {
+  return document.documentElement.dataset.surface === "solid" ? "solid" : "glass";
 }
 
 /** Settings popover on desktop, full modal bottom sheet (portaled to body) on phones. */
@@ -68,8 +73,10 @@ export default function ThemeSwitcher({
   token?: string;
   onSyncStart?: () => void;
 } = {}) {
+  const { lang, setLang, t } = useI18n();
   const [open, setOpen] = useState(false);
   const [pref, setPref] = useState<Pref>("system");
+  const [surface, setSurface] = useState<SurfacePref>("glass");
   const [isMobile, setIsMobile] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
@@ -78,6 +85,7 @@ export default function ThemeSwitcher({
   useEffect(() => {
     const saved = readPref();
     setPref(saved);
+    setSurface(readSurface());
     syncThemeColorMeta(resolve(saved));
   }, []);
 
@@ -132,7 +140,7 @@ export default function ThemeSwitcher({
     };
   }, [open]);
 
-  function choose(next: Pref) {
+  function chooseTheme(next: Pref) {
     setPref(next);
     applyTheme(next);
     try {
@@ -141,6 +149,25 @@ export default function ThemeSwitcher({
     } catch {}
   }
 
+  function chooseSurface(next: SurfacePref) {
+    setSurface(next);
+    applySurface(next);
+    try {
+      localStorage.setItem(SURFACE_KEY, next);
+    } catch {}
+  }
+
+  const themeOptions: { id: Pref; label: string }[] = [
+    { id: "system", label: t.themeSystem },
+    { id: "light", label: t.themeLight },
+    { id: "dark", label: t.themeDark },
+  ];
+
+  const surfaceOptions: { id: SurfacePref; label: string }[] = [
+    { id: "glass", label: t.surfaceGlass },
+    { id: "solid", label: t.surfaceSolid },
+  ];
+
   const panelContent = (
     <div
       id="prefs-panel"
@@ -148,19 +175,19 @@ export default function ThemeSwitcher({
       className={"prefs__panel" + (isMobile ? " prefs__panel--sheet" : "")}
       role="dialog"
       aria-modal={isMobile ? "true" : undefined}
-      aria-label={full ? "Settings" : "Appearance"}
+      aria-label={full ? t.settings : t.appearance}
     >
       {isMobile && <div className="prefs__grab" aria-hidden="true" />}
 
       <div className="prefs__head">
         <div className="prefs__head-copy">
-          <h2>{full ? "Settings" : "Appearance"}</h2>
-          <span className="eyebrow">Saved on this device</span>
+          <h2>{full ? t.settings : t.appearance}</h2>
+          <span className="eyebrow">{t.savedOnDevice}</span>
         </div>
         <button
           type="button"
           className="prefs__close"
-          aria-label="Close settings"
+          aria-label={t.closeSettings}
           onClick={() => setOpen(false)}
         >
           <CloseIcon size={18} />
@@ -169,15 +196,50 @@ export default function ThemeSwitcher({
 
       <div className="prefs__body">
         <div className="prefs__group">
-          <p className="prefs__label">Appearance</p>
-          <div className="seg" role="group" aria-label="Theme">
-            {OPTIONS.map((o) => (
+          <p className="prefs__label">{t.themeLabel}</p>
+          <div className="seg" role="group" aria-label={t.themeLabel}>
+            {themeOptions.map((o) => (
               <button
                 key={o.id}
                 type="button"
                 className="seg__opt"
                 aria-pressed={pref === o.id}
-                onClick={() => choose(o.id)}
+                onClick={() => chooseTheme(o.id)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="prefs__group">
+          <p className="prefs__label">{t.surfaceLabel}</p>
+          <div className="seg" role="group" aria-label={t.surfaceLabel}>
+            {surfaceOptions.map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                className="seg__opt"
+                aria-pressed={surface === o.id}
+                onClick={() => chooseSurface(o.id)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="prefs__group">
+          <p className="prefs__label">{t.languageLabel}</p>
+          <div className="seg" role="group" aria-label={t.languageLabel}>
+            {LANG_OPTIONS.map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                className="seg__opt"
+                title={o.name}
+                aria-pressed={lang === o.id}
+                onClick={() => setLang(o.id)}
               >
                 {o.label}
               </button>
@@ -189,14 +251,12 @@ export default function ThemeSwitcher({
           <>
             {token && (
               <div className="prefs__group">
-                <p className="prefs__label">Library</p>
+                <p className="prefs__label">{t.librarySection}</p>
                 <SyncButton token={token} onStarted={onSyncStart} />
                 <label className="switch">
                   <span>
-                    <strong>Allow deleting streams</strong>
-                    <span className="switch__hint">
-                      Shows a delete button on cards and in the player. Always asks to confirm.
-                    </span>
+                    <strong>{t.allowDelete}</strong>
+                    <span className="switch__hint">{t.allowDeleteHint}</span>
                   </span>
                   <input
                     type="checkbox"
@@ -209,11 +269,23 @@ export default function ThemeSwitcher({
             )}
 
             <div className="prefs__group">
-              <p className="prefs__label">Playback</p>
+              <p className="prefs__label">{t.playbackSection}</p>
               <label className="switch">
                 <span>
-                  <strong>Open in VLC automatically</strong>
-                  <span className="switch__hint">Hand streams straight to VLC. Useful for AV1 on older iPhones.</span>
+                  <strong>{t.keepAwake}</strong>
+                  <span className="switch__hint">{t.keepAwakeHint}</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={settings.keepAwake}
+                  onChange={(e) => onChange({ keepAwake: e.target.checked })}
+                />
+              </label>
+              <label className="switch">
+                <span>
+                  <strong>{t.autoVlc}</strong>
+                  <span className="switch__hint">{t.autoVlcHint}</span>
                 </span>
                 <input
                   type="checkbox"
@@ -224,8 +296,8 @@ export default function ThemeSwitcher({
               </label>
               <label className="switch">
                 <span>
-                  <strong>Scene preview on the timeline</strong>
-                  <span className="switch__hint">Builds scrub-bar thumbnails in the background on desktop.</span>
+                  <strong>{t.scenePreview}</strong>
+                  <span className="switch__hint">{t.scenePreviewHint}</span>
                 </span>
                 <input
                   type="checkbox"
@@ -248,11 +320,11 @@ export default function ThemeSwitcher({
         className="btn btn--ghost btn--sm prefs__btn"
         aria-expanded={open}
         aria-controls="prefs-panel"
-        aria-label={full ? "Settings" : "Appearance"}
+        aria-label={full ? t.settings : t.appearance}
         onClick={() => setOpen((o) => !o)}
       >
         <SettingsIcon size={18} />
-        <span className="prefs__btn-label">{full ? "Settings" : "Appearance"}</span>
+        <span className="prefs__btn-label">{full ? t.settings : t.appearance}</span>
       </button>
 
       {open &&

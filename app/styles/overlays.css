@@ -23,12 +23,15 @@
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   padding: 24px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-float);
+  border: 1px solid var(--lg-border);
+  border-top-color: var(--lg-border-top);
+  border-radius: 22px;
+  background: var(--lg-sheen), var(--lg-bg-elevated);
+  box-shadow: var(--lg-specular), var(--lg-shadow);
+  -webkit-backdrop-filter: var(--lg-filter);
+  backdrop-filter: var(--lg-filter);
   transform: translate(-50%, -50%);
-  animation: dialog-in var(--t-base) var(--ease) both;
+  animation: dialog-in var(--t-base) var(--spring) both;
 }
 
 .confirm-dialog:focus,
@@ -194,11 +197,14 @@
   z-index: 70;
   width: min(calc(100vw - 32px), 380px);
   padding: 16px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-float);
-  animation: rise-in var(--t-base) var(--ease) both;
+  border: 1px solid var(--lg-border);
+  border-top-color: var(--lg-border-top);
+  border-radius: 20px;
+  background: var(--lg-sheen), var(--lg-bg-elevated);
+  box-shadow: var(--lg-specular), var(--lg-shadow);
+  -webkit-backdrop-filter: var(--lg-filter);
+  backdrop-filter: var(--lg-filter);
+  animation: rise-in var(--t-base) var(--spring) both;
 }
 
 .sync-progress--completed .sync-progress__track > span {
@@ -220,11 +226,14 @@
   gap: 12px;
   width: min(calc(100vw - 32px), 400px);
   padding: 12px 14px;
-  border: 1px solid var(--line-strong);
-  border-radius: var(--r-lg);
-  background: var(--surface-1);
-  box-shadow: var(--shadow-float);
-  animation: rise-in var(--t-base) var(--ease) both;
+  border: 1px solid var(--lg-border);
+  border-top-color: var(--lg-border-top);
+  border-radius: 18px;
+  background: var(--lg-sheen), var(--lg-bg-elevated);
+  box-shadow: var(--lg-specular), var(--lg-shadow);
+  -webkit-backdrop-filter: var(--lg-filter);
+  backdrop-filter: var(--lg-filter);
+  animation: rise-in var(--t-base) var(--spring) both;
 }
 
 .auto-sync__text {

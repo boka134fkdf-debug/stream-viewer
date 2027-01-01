@@ -2,7 +2,9 @@
 
 import { useCallback, useEffect, useRef, useState, type PointerEvent as RPointerEvent, type RefObject } from "react";
 import type { FrameSet } from "../lib/hlsFrames";
+import { useI18n } from "../lib/i18n";
 import {
+  AspectIcon,
   FullscreenIcon,
   NextTrackIcon,
   PauseIcon,
@@ -38,10 +40,28 @@ interface Props {
   onNext?: () => void;
   theater?: boolean;
   onToggleTheater?: () => void;
+  fitMode?: "contain" | "cover";
+  onToggleFit?: () => void;
+  onToggleLoop?: () => void;
+  statusToast?: string | null;
 }
 
-/** Custom cinema player controls with filmstrip scrub bar, keyboard shortcuts, volume, PiP, and theater mode. */
-export default function Controls({ videoRef, frameRef, frames, poster, title, onNext, theater = false, onToggleTheater }: Props) {
+/** Custom cinema player controls with filmstrip scrub bar, pro keyboard shortcuts, volume, PiP, fit/fill, and theater mode. */
+export default function Controls({
+  videoRef,
+  frameRef,
+  frames,
+  poster,
+  title,
+  onNext,
+  theater = false,
+  onToggleTheater,
+  fitMode = "contain",
+  onToggleFit,
+  onToggleLoop,
+  statusToast,
+}: Props) {
+  const { t } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const dragging = useRef(false);
@@ -163,14 +183,17 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
     poke();
   }, [videoRef, poke]);
 
-  const changeVolume = (next: number) => {
-    const v = videoRef.current;
-    if (!v) return;
-    const clamped = clamp(next, 0, 1);
-    v.volume = clamped;
-    v.muted = clamped === 0;
-    poke();
-  };
+  const changeVolume = useCallback(
+    (next: number) => {
+      const v = videoRef.current;
+      if (!v) return;
+      const clamped = clamp(next, 0, 1);
+      v.volume = clamped;
+      v.muted = clamped === 0;
+      poke();
+    },
+    [videoRef, poke]
+  );
 
   const togglePip = useCallback(() => {
     const v = videoRef.current;
@@ -191,7 +214,7 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
     else v?.webkitEnterFullscreen?.();
   }, [frameRef, videoRef]);
 
-  // ---- player keyboard shortcuts ----
+  // ---- pro keyboard shortcuts ----
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -212,6 +235,18 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
       } else if (key === "l" || (e.key === "ArrowRight" && target !== trackRef.current)) {
         e.preventDefault();
         skip(10);
+      } else if (e.key === "ArrowUp") {
+        const v = videoRef.current;
+        if (v) {
+          e.preventDefault();
+          changeVolume((v.muted ? 0 : v.volume) + 0.1);
+        }
+      } else if (e.key === "ArrowDown") {
+        const v = videoRef.current;
+        if (v) {
+          e.preventDefault();
+          changeVolume((v.muted ? 0 : v.volume) - 0.1);
+        }
       } else if (key === "m") {
         e.preventDefault();
         toggleMute();
@@ -221,11 +256,31 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
       } else if (key === "t" && onToggleTheater) {
         e.preventDefault();
         onToggleTheater();
+      } else if (key === "z" && onToggleFit) {
+        e.preventDefault();
+        onToggleFit();
+      } else if (key === "r" && onToggleLoop) {
+        e.preventDefault();
+        onToggleLoop();
+      } else if (e.key === "," || e.key === ".") {
+        const v = videoRef.current;
+        if (v && v.paused && Number.isFinite(v.duration)) {
+          e.preventDefault();
+          v.currentTime = clamp(v.currentTime + (e.key === "." ? 1 / 30 : -1 / 30), 0, v.duration);
+          poke();
+        }
+      } else if (/^[0-9]$/.test(e.key)) {
+        const v = videoRef.current;
+        if (v && Number.isFinite(v.duration) && v.duration > 0) {
+          e.preventDefault();
+          v.currentTime = (Number(e.key) / 10) * v.duration;
+          poke();
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [togglePlay, skip, toggleMute, fullscreen, onToggleTheater]);
+  }, [togglePlay, skip, toggleMute, changeVolume, fullscreen, onToggleTheater, onToggleFit, onToggleLoop, videoRef, poke]);
 
   // ---- scrub bar ----
   const fracAt = (e: RPointerEvent) => {
@@ -347,7 +402,13 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
 
       {boosting && (
         <div className="speed-boost-pill" role="status" aria-live="polite">
-          2× Speed
+          {t.speed2x}
+        </div>
+      )}
+
+      {!boosting && statusToast && (
+        <div className="player-toast" role="status" aria-live="polite">
+          {statusToast}
         </div>
       )}
 
@@ -368,11 +429,11 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
           ref={trackRef}
           className={"track" + (hasFrames ? " track--filmstrip" : "") + (scrub !== null ? " track--scrubbing" : "")}
           role="slider"
-          aria-label="Seek timeline"
+          aria-label={t.seekTimeline}
           aria-valuemin={0}
           aria-valuemax={Math.round(total)}
           aria-valuenow={Math.round(cur)}
-          aria-valuetext={`${clock(cur)} of ${clock(total)}`}
+          aria-valuetext={`${clock(cur)} / ${clock(total)}`}
           tabIndex={0}
           onPointerDown={onDown}
           onPointerMove={onMove}
@@ -411,26 +472,26 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
         </div>
 
         <div className="ctl__row">
-          <button type="button" className="ctl__btn" onClick={togglePlay} aria-label={paused ? "Play (K)" : "Pause (K)"} title={paused ? "Play (K)" : "Pause (K)"}>
+          <button type="button" className="ctl__btn" onClick={togglePlay} aria-label={paused ? t.playVideo : t.pauseVideo} title={paused ? t.playVideo : t.pauseVideo}>
             {paused ? <PlayIcon size={20} /> : <PauseIcon size={20} />}
           </button>
 
-          <button type="button" className="ctl__btn" onClick={() => skip(-10)} aria-label="Rewind 10 seconds (J)" title="Rewind 10s (J)">
+          <button type="button" className="ctl__btn" onClick={() => skip(-10)} aria-label={t.rewind10} title={t.rewind10}>
             <SkipBackIcon size={20} />
           </button>
 
-          <button type="button" className="ctl__btn" onClick={() => skip(10)} aria-label="Forward 10 seconds (L)" title="Forward 10s (L)">
+          <button type="button" className="ctl__btn" onClick={() => skip(10)} aria-label={t.forward10} title={t.forward10}>
             <SkipForwardIcon size={20} />
           </button>
 
           {onNext && (
-            <button type="button" className="ctl__btn" onClick={onNext} aria-label="Play next video" title="Next video">
+            <button type="button" className="ctl__btn" onClick={onNext} aria-label={t.playNext} title={t.playNext}>
               <NextTrackIcon size={19} />
             </button>
           )}
 
           <div className="ctl__volume">
-            <button type="button" className="ctl__btn" onClick={toggleMute} aria-label={muted ? "Unmute (M)" : "Mute (M)"} title={muted ? "Unmute (M)" : "Mute (M)"}>
+            <button type="button" className="ctl__btn" onClick={toggleMute} aria-label={muted ? t.unmute : t.mute} title={muted ? t.unmute : t.mute}>
               <VolumeIcon size={20} muted={muted} />
             </button>
             <input
@@ -440,7 +501,7 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
               max={1}
               step={0.05}
               value={muted ? 0 : volume}
-              aria-label="Volume"
+              aria-label={t.volume}
               onChange={(e) => changeVolume(parseFloat(e.target.value))}
             />
           </div>
@@ -453,12 +514,25 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
 
           <span className="ctl__spacer" />
 
-          <button type="button" className="ctl__speed" onClick={cycleSpeed} aria-label={`Playback speed ${rate}x`} title="Cycle playback speed">
+          <button type="button" className="ctl__speed" onClick={cycleSpeed} aria-label={`${t.playbackSpeed} ${rate}×`} title={t.playbackSpeed}>
             {rate}×
           </button>
 
+          {onToggleFit && (
+            <button
+              type="button"
+              className={"ctl__btn" + (fitMode === "cover" ? " ctl__btn--active" : "")}
+              onClick={onToggleFit}
+              aria-label={t.aspectRatio}
+              aria-pressed={fitMode === "cover"}
+              title={`${fitMode === "cover" ? t.fill : t.fit} (Z)`}
+            >
+              <AspectIcon size={19} filled={fitMode === "cover"} />
+            </button>
+          )}
+
           {canPip && (
-            <button type="button" className="ctl__btn ctl__btn--desktop" onClick={togglePip} aria-label="Picture in Picture" title="Picture in Picture">
+            <button type="button" className="ctl__btn ctl__btn--desktop" onClick={togglePip} aria-label={t.pip} title={t.pip}>
               <PipIcon size={19} />
             </button>
           )}
@@ -468,15 +542,15 @@ export default function Controls({ videoRef, frameRef, frames, poster, title, on
               type="button"
               className={"ctl__btn ctl__btn--desktop" + (theater ? " ctl__btn--active" : "")}
               onClick={onToggleTheater}
-              aria-label={theater ? "Exit theater mode (T)" : "Theater mode (T)"}
+              aria-label={theater ? t.exitTheater : t.theater}
               aria-pressed={theater}
-              title={theater ? "Default view (T)" : "Theater mode (T)"}
+              title={theater ? t.exitTheater : t.theater}
             >
               <TheaterIcon size={19} active={theater} />
             </button>
           )}
 
-          <button type="button" className="ctl__btn" onClick={fullscreen} aria-label={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"} title={isFullscreen ? "Exit fullscreen (F)" : "Fullscreen (F)"}>
+          <button type="button" className="ctl__btn" onClick={fullscreen} aria-label={isFullscreen ? t.exitFullscreen : t.fullscreen} title={isFullscreen ? t.exitFullscreen : t.fullscreen}>
             <FullscreenIcon size={19} active={isFullscreen} />
           </button>
         </div>

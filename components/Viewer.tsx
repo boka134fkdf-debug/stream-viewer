@@ -10,8 +10,10 @@ import { loadFavorites, removeFavorite, toggleFavorite, type Favorites } from ".
 import { clearProgress, loadProgress, saveProgress, type ProgressMap } from "../lib/progress";
 import { isUhd } from "../lib/device";
 import { loadHls } from "../lib/hls";
+import { useI18n } from "../lib/i18n";
 import { useScenePreview, type PreviewSource } from "../hooks/useScenePreview";
 import { usePlayer } from "../hooks/usePlayer";
+import { useWakeLock } from "../hooks/useWakeLock";
 import Player from "./Player";
 import { FilmIcon } from "./Brand";
 import { AlertIcon, ArrowLeftIcon, CloseIcon, LockIcon, SearchIcon, TrashIcon } from "./Icons";
@@ -122,6 +124,7 @@ function saveCachedStreams(items: StreamItem[]) {
 }
 
 export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
+  const { t } = useI18n();
   const router = useRouter();
   const videoRef = useRef<HTMLVideoElement>(null);
   const { state, actions } = usePlayer(videoRef, token);
@@ -140,6 +143,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const openingPanelRef = useRef<HTMLElement>(null);
 
   const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS);
+  useWakeLock(
+    screen === "player" &&
+      settings.keepAwake &&
+      (state.phase === "playing" || state.phase === "buffering" || state.phase === "loading")
+  );
   const [watched, setWatched] = useState<Watched>({});
   const [favorites, setFavorites] = useState<Favorites>({});
   const [progressMap, setProgressMap] = useState<ProgressMap>({});
@@ -709,7 +717,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const activeIndex = active ? items.findIndex((i) => String(i.id) === String(active.id)) : -1;
   const title = active
     ? active.title || `#${activeIndex + 1} · ${active.resolution || "unknown"}`
-    : "No stream selected";
+    : t.noStreamSelected;
 
   const playNext = useCallback(() => {
     if (activeIndex < 0 || activeIndex >= items.length - 1) return;
@@ -752,7 +760,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               {screen === "player" ? (
                 <button type="button" className="btn btn--ghost topbar__back" onClick={() => router.push("/")}>
                   <ArrowLeftIcon size={17} />
-                  <span>Library</span>
+                  <span>{t.library}</span>
                 </button>
               ) : (
                 <button type="button" className="brand brand--button" onClick={scrollHome} aria-label="Stream Viewer Home">
@@ -764,23 +772,23 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               )}
 
               {screen === "library" && (
-                <nav className="topbar__nav" aria-label="Primary sections">
+                <nav className="topbar__nav" aria-label={t.primaryNavLabel}>
                   <button
                     type="button"
                     className={"topbar__nav-link" + (activeNav === "home" ? " topbar__nav-link--active" : "")}
                     onClick={scrollHome}
                   >
-                    Home
+                    {t.home}
                   </button>
                   <button type="button" className="topbar__nav-link" onClick={scrollRecent}>
-                    New
+                    {t.newTab}
                   </button>
                   <button
                     type="button"
                     className={"topbar__nav-link" + (activeNav === "streams" ? " topbar__nav-link--active" : "")}
                     onClick={browseStreams}
                   >
-                    Library
+                    {t.library}
                   </button>
                 </nav>
               )}
@@ -799,11 +807,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                 <button
                   type="button"
                   className="topbar__search-trigger"
-                  aria-label="Search streams"
+                  aria-label={t.searchStreamsLabel}
                   onClick={focusSearch}
                 >
                   <SearchIcon size={16} />
-                  <span className="topbar__search-text">Search library…</span>
+                  <span className="topbar__search-text">{t.searchLibrary}</span>
                   <kbd className="topbar__search-kbd">/</kbd>
                 </button>
               )}
@@ -823,11 +831,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                 type="button"
                 className="btn btn--ghost topbar__lock"
                 onClick={onLock}
-                aria-label="Lock library"
-                title="Lock library"
+                aria-label={t.lockLibrary}
+                title={t.lockLibrary}
               >
                 <LockIcon size={16} />
-                <span className="topbar__lock-label">Lock</span>
+                <span className="topbar__lock-label">{t.lock}</span>
               </button>
             </div>
           </div>
@@ -871,7 +879,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           <div className="auto-sync" role={smartSync.status === "error" ? "alert" : "status"}>
             {smartSync.status !== "error" && <span className="spinner spinner--sm" aria-hidden="true" />}
             <div className="auto-sync__text">
-              <strong>{smartSync.status === "error" ? "Could not prepare video" : `Preparing ${smartSync.item.title || "video"}`}</strong>
+              <strong>{smartSync.status === "error" ? t.couldNotPrepare : `${t.preparingVideoPrefix} ${smartSync.item.title || t.streamFallback}`}</strong>
               <span>{smartSync.message}</span>
             </div>
             <div className="auto-sync__actions">
@@ -880,11 +888,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   type="button"
                   onClick={() => (screen === "library" ? void openPlayer(smartSync.item) : void select(smartSync.item))}
                 >
-                  Retry
+                  {t.retry}
                 </button>
               ) : (
                 <button type="button" onClick={stopSmartSync}>
-                  Cancel
+                  {t.cancel}
                 </button>
               )}
             </div>
@@ -977,10 +985,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           <span className="confirm-dialog__icon" aria-hidden="true">
             <TrashIcon size={22} />
           </span>
-          <span className="eyebrow">This can’t be undone</span>
-          <h2 id="delete-dialog-title">Delete this stream?</h2>
+          <span className="eyebrow">{t.deletePermanent}</span>
+          <h2 id="delete-dialog-title">{t.deleteConfirmTitle}</h2>
           <p id="delete-dialog-desc" className="confirm-dialog__desc">
-            <strong>{pendingDelete.title || `Stream #${pendingDelete.id}`}</strong> will be permanently removed from your stream library.
+            <strong>{pendingDelete.title || `${t.streamFallback} #${pendingDelete.id}`}</strong> {t.deleteConfirmBody}
           </p>
           {deleteError && (
             <p className="gate__error confirm-dialog__error" role="alert">
@@ -990,11 +998,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           )}
           <div className="confirm-dialog__actions">
             <button type="button" className="btn btn--ghost" disabled={deleting} onClick={cancelDelete}>
-              Cancel
+              {t.cancel}
             </button>
             <button type="button" className="btn btn--danger" disabled={deleting} onClick={() => void confirmDelete()}>
               {deleting ? <span className="spinner spinner--sm" aria-hidden="true" /> : <TrashIcon size={15} />}
-              <span>{deleting ? "Deleting…" : "Delete stream"}</span>
+              <span>{deleting ? t.deleting : t.deleteAction}</span>
             </button>
           </div>
         </aside>
@@ -1011,9 +1019,9 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           aria-describedby="video-opening-message"
         >
           <span className="spinner" aria-hidden="true" />
-          <span className="eyebrow">Preparing stream</span>
-          <strong id="video-opening-title">{openingVideo.title || "Opening video"}</strong>
-          <span id="video-opening-message">Checking the stream and opening the player…</span>
+          <span className="eyebrow">{t.preparingStream}</span>
+          <strong id="video-opening-title">{openingVideo.title || t.preparingStream}</strong>
+          <span id="video-opening-message">{t.checkingOpening}</span>
         </aside>
       )}
 
@@ -1032,15 +1040,15 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             <div className="sync-progress__title">
               <span className="eyebrow eyebrow--accent">
                 {syncProgress.status === "queued"
-                  ? "Getting ready"
+                  ? t.syncGettingReady
                   : syncProgress.status === "running"
-                  ? "Library sync"
+                  ? t.syncInProgress
                   : syncProgress.status === "completed"
-                  ? "Sync complete"
-                  : "Sync needs attention"}
+                  ? t.syncComplete
+                  : t.syncNeedsAttention}
               </span>
               <strong id="sync-progress-heading">
-                {syncProgress.scope === "all" ? "Refreshing your library" : "Refreshing stream segments"}
+                {syncProgress.scope === "all" ? t.refreshingLibrary : t.refreshingSegments}
               </strong>
             </div>
             <span className="sync-progress__value">{syncProgress.progress}%</span>
@@ -1048,7 +1056,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               <button
                 type="button"
                 className="sync-progress__dismiss"
-                aria-label="Dismiss sync status"
+                aria-label={t.dismissSync}
                 onClick={() => setSyncProgress(null)}
               >
                 <CloseIcon size={16} />
@@ -1069,8 +1077,8 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             <span id="sync-progress-message">{syncProgress.message}</span>
             {syncProgress.total > 0 && (
               <span className="sync-progress__count">
-                {syncProgress.completed}/{syncProgress.total} videos
-                {syncProgress.failed ? ` · ${syncProgress.failed} failed` : ""}
+                {syncProgress.completed}/{syncProgress.total} {t.videosLabel}
+                {syncProgress.failed ? ` · ${syncProgress.failed} ${t.failedLabel}` : ""}
               </span>
             )}
           </div>

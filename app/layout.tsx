@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from "next";
-import { Inter } from "next/font/google";
+import { Inter, Noto_Sans_Khmer } from "next/font/google";
+import { LangProvider } from "../lib/i18n";
 import "./globals.css";
 import "./styles/shell.css";
 import "./styles/library.css";
@@ -9,6 +10,13 @@ import "./styles/overlays.css";
 const inter = Inter({
   subsets: ["latin"],
   variable: "--font-inter",
+  display: "swap",
+});
+
+const notoKhmer = Noto_Sans_Khmer({
+  subsets: ["khmer"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-khmer",
   display: "swap",
 });
 
@@ -29,17 +37,18 @@ export const viewport: Viewport = {
   ],
 };
 
-// Resolve the saved appearance (system | light | dark) before first paint so there is no flash.
-// Any legacy value from the old colour-mood themes falls back to "system".
-const THEME_SCRIPT = `try{var p=localStorage.getItem("stream-viewer-theme");if(p!=="light"&&p!=="dark")p="system";var r=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p;var d=document.documentElement;d.dataset.themePref=p;d.dataset.theme=r;var c=r==="light"?"#f6f5f2":"#0f0f11";var m=document.querySelector('meta[name="theme-color"]');if(m){m.removeAttribute("media");m.setAttribute("content",c)}}catch(e){}`;
+// Resolve saved appearance, surface material, and language before first paint (no flash).
+const THEME_SCRIPT = `try{var d=document.documentElement;var p=localStorage.getItem("stream-viewer-theme");if(p!=="light"&&p!=="dark")p="system";var r=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p;d.dataset.themePref=p;d.dataset.theme=r;var s=localStorage.getItem("stream-viewer-surface");d.dataset.surface=s==="solid"?"solid":"glass";var l=localStorage.getItem("stream-viewer-lang");if(l==="en"||l==="km"||l==="vi"||l==="zh"){d.lang=l==="zh"?"zh-CN":l}var c=r==="light"?"#f6f5f2":"#0f0f11";var m=document.querySelector('meta[name="theme-color"]');if(m){m.removeAttribute("media");m.setAttribute("content",c)}}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={inter.variable} suppressHydrationWarning>
+    <html lang="en" className={`${inter.variable} ${notoKhmer.variable}`} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>
-      <body>{children}</body>
+      <body>
+        <LangProvider>{children}</LangProvider>
+      </body>
     </html>
   );
 }

@@ -1,10 +1,12 @@
 "use client";
 
-import { useEffect, useState, type FocusEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FocusEvent, type PointerEvent } from "react";
 import { withToken, type StreamItem } from "../lib/api";
+import { isHighRes } from "../lib/device";
 import { formatDuration, type Durations } from "../lib/durations";
 import type { Favorites } from "../lib/favorites";
-import { BookmarkIcon, ChevronLeftIcon, ChevronRightIcon, GridIcon, PauseIcon, PlayIcon } from "./Icons";
+import { formatLocalizedDate, useI18n } from "../lib/i18n";
+import { BookmarkIcon, ChevronLeftIcon, ChevronRightIcon, GridIcon, PauseIcon, PlayIcon, ShuffleIcon } from "./Icons";
 
 interface Props {
   items: StreamItem[];
@@ -17,6 +19,15 @@ interface Props {
   onToggleFavorite?: (id: string) => void;
 }
 
+function pickRandomIds(pool: StreamItem[], count = 5): string[] {
+  const ids = pool.map((it) => String(it.id));
+  for (let i = ids.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+  }
+  return ids.slice(0, count);
+}
+
 export default function FeaturedHero({
   items,
   token,
@@ -27,7 +38,16 @@ export default function FeaturedHero({
   onBrowse,
   onToggleFavorite,
 }: Props) {
-  const featured = items.slice(0, 5);
+  const { lang, t } = useI18n();
+
+  // Prefer FHD (1080p) and 2K/4K streams; fall back to full list only if none exist.
+  const eligible = useMemo(() => {
+    const hi = items.filter(isHighRes);
+    return hi.length > 0 ? hi : items;
+  }, [items]);
+
+  const eligibleKey = useMemo(() => eligible.map((it) => String(it.id)).join(","), [eligible]);
+  const [featuredIds, setFeaturedIds] = useState<string[]>([]);
   const [index, setIndex] = useState(0);
   const [imageFailed, setImageFailed] = useState(false);
   const [hoverPaused, setHoverPaused] = useState(false);
@@ -35,6 +55,29 @@ export default function FeaturedHero({
   const [userPaused, setUserPaused] = useState(false);
   const [reducedMotion, setReducedMotion] = useState(false);
   const [direction, setDirection] = useState<"next" | "previous">("next");
+
+  const reshuffle = useCallback(() => {
+    setFeaturedIds(pickRandomIds(eligible, 5));
+    setIndex(0);
+    setImageFailed(false);
+  }, [eligible]);
+
+  useEffect(() => {
+    if (!eligible.length) {
+      setFeaturedIds([]);
+      return;
+    }
+    setFeaturedIds(pickRandomIds(eligible, 5));
+    setIndex(0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [eligibleKey]);
+
+  const featured = useMemo(() => {
+    if (!featuredIds.length) return eligible.slice(0, 5);
+    const byId = new Map(eligible.map((it) => [String(it.id), it]));
+    const picked = featuredIds.map((id) => byId.get(id)).filter((x): x is StreamItem => Boolean(x));
+    return picked.length ? picked : eligible.slice(0, 5);
+  }, [eligible, featuredIds]);
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.matchMedia) return;
@@ -65,12 +108,7 @@ export default function FeaturedHero({
 
   const image = item?.thumb && !imageFailed ? withToken(item.thumb, token) : null;
   const durationLabel = item ? formatDuration(item.duration ?? durations[String(item.id)]) : "";
-  const formattedDate = item?.created_at
-    ? (() => {
-        const d = new Date(item.created_at);
-        return Number.isNaN(d.getTime()) ? "" : d.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-      })()
-    : "";
+  const formattedDate = formatLocalizedDate(item?.created_at, lang);
 
   const changeSlide = (nextIndex: number, nextDirection?: "next" | "previous") => {
     setImageFailed(false);
@@ -94,7 +132,7 @@ export default function FeaturedHero({
   return (
     <section
       className={"hero" + (loading ? " hero--loading" : "")}
-      aria-label="Featured streams"
+      aria-label={t.featured}
       aria-roledescription="carousel"
       aria-busy={loading}
       onPointerEnter={pauseOnMouse}
@@ -123,7 +161,7 @@ export default function FeaturedHero({
           <button
             type="button"
             className="hero__arrow hero__arrow--prev"
-            aria-label="Previous featured stream"
+            aria-label={t.prevSlide}
             onClick={() => changeSlide(index - 1, "previous")}
           >
             <ChevronLeftIcon size={22} />
@@ -131,7 +169,7 @@ export default function FeaturedHero({
           <button
             type="button"
             className="hero__arrow hero__arrow--next"
-            aria-label="Next featured stream"
+            aria-label={t.nextSlide}
             onClick={() => changeSlide(index + 1, "next")}
           >
             <ChevronRightIcon size={22} />
@@ -144,7 +182,7 @@ export default function FeaturedHero({
           <div className="hero__eyebrow">
             <span className="hero__kicker">
               <span className="hero__kicker-dot" aria-hidden="true" />
-              {loading ? "Preparing library" : item ? "Featured" : "Stream Viewer"}
+              {loading ? t.preparingLibrary : item ? t.featured : "Stream Viewer"}
             </span>
             {item?.label && <span className="hero__badge">{item.label}</span>}
             {item?.resolution && <span className="hero__detail">{item.resolution}</span>}
@@ -153,9 +191,9 @@ export default function FeaturedHero({
 
           <h2 className="hero__title">
             {loading ? (
-              <span className="hero__skeleton-line hero__skeleton-line--title" aria-label="Loading featured video" />
+              <span className="hero__skeleton-line hero__skeleton-line--title" aria-label={t.preparingLibrary} />
             ) : (
-              item?.title || (item ? "Untitled stream" : "Your library is empty")
+              item?.title || (item ? t.untitledStream : t.emptyHeroTitle)
             )}
           </h2>
 
@@ -163,11 +201,11 @@ export default function FeaturedHero({
             {loading ? (
               <span className="hero__skeleton-line hero__skeleton-line--description" />
             ) : item ? (
-              [item.status ? `Status: ${item.status}` : "", formattedDate ? `Added ${formattedDate}` : ""]
+              [item.status ? `${t.statusPrefix} ${item.status}` : "", formattedDate ? `${t.addedPrefix} ${formattedDate}` : ""]
                 .filter(Boolean)
-                .join(" · ") || "Ready for instant playback from your private collection."
+                .join(" · ") || t.readyToWatch
             ) : (
-              "Sync your library from Settings to get started."
+              t.emptyHeroSub
             )}
           </p>
 
@@ -181,7 +219,7 @@ export default function FeaturedHero({
               {item && (
                 <button type="button" className="hero__play" onClick={() => onPlay(item)}>
                   <PlayIcon size={18} />
-                  <span>Play</span>
+                  <span>{t.play}</span>
                 </button>
               )}
               {item && onToggleFavorite && (
@@ -192,12 +230,12 @@ export default function FeaturedHero({
                   onClick={() => onToggleFavorite(String(item.id))}
                 >
                   <BookmarkIcon size={17} filled={Boolean(favorites[String(item.id)])} />
-                  <span>{favorites[String(item.id)] ? "In My List" : "My List"}</span>
+                  <span>{favorites[String(item.id)] ? t.inMyList : t.myList}</span>
                 </button>
               )}
               <button type="button" className="hero__browse" onClick={onBrowse}>
                 <GridIcon size={17} />
-                <span>Browse library</span>
+                <span>{t.browseLibrary}</span>
               </button>
             </div>
           )}
@@ -205,13 +243,13 @@ export default function FeaturedHero({
 
         {featured.length > 1 && (
           <div className="hero__footer">
-            <div className="hero__dots" role="group" aria-label="Choose featured stream">
+            <div className="hero__dots" role="group" aria-label={t.featured}>
               {featured.map((stream, dotIndex) => (
                 <button
                   key={String(stream.id)}
                   type="button"
                   className={"hero__dot" + (dotIndex === index ? " hero__dot--active" : "")}
-                  aria-label={`Show featured stream ${dotIndex + 1} of ${featured.length}: ${stream.title || stream.resolution || "Untitled"}`}
+                  aria-label={`${dotIndex + 1} / ${featured.length}: ${stream.title || stream.resolution || t.untitledStream}`}
                   aria-pressed={dotIndex === index}
                   onClick={() => changeSlide(dotIndex)}
                 />
@@ -221,11 +259,22 @@ export default function FeaturedHero({
               <span className="hero__counter" aria-live="off">
                 {String(index + 1).padStart(2, "0")} / {String(featured.length).padStart(2, "0")}
               </span>
+              {eligible.length > 5 && (
+                <button
+                  type="button"
+                  className="hero__shuffle"
+                  aria-label={t.shuffle}
+                  title={t.shuffle}
+                  onClick={reshuffle}
+                >
+                  <ShuffleIcon size={13} />
+                </button>
+              )}
               {!reducedMotion && (
                 <button
                   type="button"
                   className="hero__pause"
-                  aria-label={userPaused ? "Resume featured slideshow" : "Pause featured slideshow"}
+                  aria-label={userPaused ? t.resumeSlideshow : t.pauseSlideshow}
                   aria-pressed={userPaused}
                   onClick={() => setUserPaused((p) => !p)}
                 >

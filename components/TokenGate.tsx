@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
+import { useI18n } from "../lib/i18n";
 import { FilmIcon } from "./Brand";
 import { AlertIcon, EyeIcon, EyeOffIcon, LockIcon } from "./Icons";
 import ThemeSwitcher from "./ThemeSwitcher";
 
 export default function TokenGate({ error, onSubmit }: { error: string; onSubmit: (token: string) => void }) {
+  const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const [revealed, setRevealed] = useState(false);
 
@@ -27,14 +29,14 @@ export default function TokenGate({ error, onSubmit }: { error: string; onSubmit
             <FilmIcon size={24} />
           </span>
           <div className="gate__titles">
-            <p className="eyebrow">Private library</p>
+            <p className="eyebrow">{t.privateLibrary}</p>
             <h1 className="gate__title">Stream Viewer</h1>
           </div>
         </div>
-        <p className="gate__subtitle">Enter your access token to continue.</p>
+        <p className="gate__subtitle">{t.gateSubtitle}</p>
         <div className="gate__field">
           <label className="gate__label" htmlFor="token">
-            Access token
+            {t.accessTokenLabel}
           </label>
           <div className="input-wrap">
             <input
@@ -45,7 +47,7 @@ export default function TokenGate({ error, onSubmit }: { error: string; onSubmit
               autoCapitalize="off"
               autoCorrect="off"
               spellCheck={false}
-              placeholder="Paste your access token"
+              placeholder={t.accessTokenPlaceholder}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
               aria-invalid={!!error}
@@ -55,7 +57,7 @@ export default function TokenGate({ error, onSubmit }: { error: string; onSubmit
             <button
               type="button"
               className="input-action"
-              aria-label={revealed ? "Hide access token" : "Show access token"}
+              aria-label={revealed ? t.hideToken : t.showToken}
               aria-pressed={revealed}
               onClick={() => setRevealed((v) => !v)}
             >
@@ -71,7 +73,7 @@ export default function TokenGate({ error, onSubmit }: { error: string; onSubmit
         )}
         <button type="submit" className="btn btn--primary gate__submit" disabled={!draft.trim()}>
           <LockIcon size={16} />
-          <span>Unlock</span>
+          <span>{t.unlock}</span>
         </button>
       </form>
     </main>

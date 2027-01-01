@@ -22,3 +22,11 @@ export function isUhd(item: { label?: string; resolution?: string }): boolean {
   const m = /(\d{3,4})\s*x\s*(\d{3,4})/i.exec(item.resolution ?? "");
   return !!m && (Number(m[2]) >= 2160 || Number(m[1]) >= 3840);
 }
+
+/** True for Full HD (1080p), 2K/QHD (1440p), and 4K/UHD (2160p+) streams. */
+export function isHighRes(item: { label?: string; resolution?: string }): boolean {
+  const text = `${item.label ?? ""} ${item.resolution ?? ""}`;
+  if (/\b(fhd|1080p?|2k|qhd|1440p?|4k|uhd|2160p?)\b/i.test(text)) return true;
+  const m = /(\d{3,4})\s*x\s*(\d{3,4})/i.exec(item.resolution ?? "");
+  return !!m && (Number(m[1]) >= 1920 || Number(m[2]) >= 1080);
+}

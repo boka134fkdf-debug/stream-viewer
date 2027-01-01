@@ -7,9 +7,16 @@ export interface Settings {
   scenePreview: boolean;
   /** Show delete buttons on stream cards and the player (still requires confirmation). */
   allowDelete: boolean;
+  /** Prevent mobile screen from dimming/locking while actively playing video. */
+  keepAwake: boolean;
 }
 
-export const DEFAULT_SETTINGS: Settings = { autoVlc: false, scenePreview: true, allowDelete: false };
+export const DEFAULT_SETTINGS: Settings = {
+  autoVlc: false,
+  scenePreview: true,
+  allowDelete: false,
+  keepAwake: true,
+};
 const DEFAULTS = DEFAULT_SETTINGS;
 
 export function loadSettings(): Settings {
@@ -21,6 +28,7 @@ export function loadSettings(): Settings {
       autoVlc: p.autoVlc === true,
       scenePreview: p.scenePreview !== false,
       allowDelete: p.allowDelete === true,
+      keepAwake: p.keepAwake !== false,
     };
   } catch {
     return DEFAULTS;

@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { apiFetch, AuthError } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import { RefreshIcon } from "./Icons";
 
 type Status = "idle" | "busy" | "done" | "error";
@@ -11,6 +12,7 @@ const COOLDOWN_MS = 30_000;
 
 /** Starts the "Sync segments" GitHub Action through the Worker (use it when streams have expired). */
 export default function SyncButton({ token, onStarted }: { token: string; onStarted?: () => void }) {
+  const { t } = useI18n();
   const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -24,7 +26,7 @@ export default function SyncButton({ token, onStarted }: { token: string; onStar
 
   async function start() {
     if (status === "busy" || status === "done") return;
-    if (!window.confirm("Start a sync of all streams on GitHub now? It takes a few minutes.")) return;
+    if (!window.confirm(t.syncConfirm)) return;
     setStatus("busy");
     setMessage("");
     try {
@@ -33,11 +35,11 @@ export default function SyncButton({ token, onStarted }: { token: string; onStar
       if (!res.ok) throw new Error(data?.error ? String(data.error) : `Could not start sync (HTTP ${res.status})`);
       onStarted?.();
       setStatus("done");
-      setMessage(data?.deduplicated ? "A sync is already queued or running; no duplicate was started." : "Sync started. Reload the list in a few minutes.");
+      setMessage(data?.deduplicated ? t.syncAlreadyQueued : t.syncStartedHint);
       timer.current = setTimeout(() => setStatus("idle"), COOLDOWN_MS);
     } catch (err) {
       setStatus("error");
-      setMessage(err instanceof AuthError ? "Token rejected. Lock and sign in again." : err instanceof Error ? err.message : String(err));
+      setMessage(err instanceof AuthError ? t.syncTokenRejected : err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -45,7 +47,7 @@ export default function SyncButton({ token, onStarted }: { token: string; onStar
     <div className="sync">
       <button type="button" className="btn btn--full" onClick={start} disabled={status === "busy" || status === "done"}>
         <RefreshIcon size={16} className={status === "busy" ? "icon-spin" : undefined} />
-        <span>{status === "busy" ? "Starting sync…" : status === "done" ? "Sync queued" : "Sync all streams"}</span>
+        <span>{status === "busy" ? t.startingSync : status === "done" ? t.syncQueued : t.syncAll}</span>
       </button>
       {message && (
         <span className={"sync__msg " + (status === "error" ? "error" : "muted")} role={status === "error" ? "alert" : "status"}>

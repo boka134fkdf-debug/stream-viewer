@@ -4,6 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 import { formatDuration, type Durations } from "../lib/durations";
 import type { Favorites } from "../lib/favorites";
+import { formatLocalizedDate, useI18n } from "../lib/i18n";
 import { progressFraction, type ProgressMap } from "../lib/progress";
 import type { Watched } from "../lib/watched";
 import { useCardPreviewGesture } from "../hooks/useCardPreviewGesture";
@@ -52,6 +53,7 @@ function NewVideoCard({
   onToggleFavorite?: (id: string) => void;
   onDelete?: (item: StreamItem) => void;
 }) {
+  const { lang, t } = useI18n();
   const id = String(item.id);
   const cardRef = useRef<HTMLElement>(null);
   const [imgFailed, setImgFailed] = useState(false);
@@ -68,7 +70,7 @@ function NewVideoCard({
 
   const title = item.title || `Stream ${item.id}`;
   const formattedDuration = formatDuration(duration);
-  const formattedDate = formatAddedDate(item.created_at);
+  const formattedDate = formatLocalizedDate(item.created_at, lang);
 
   useEffect(() => setImgFailed(false), [item.thumb]);
   const src = item.thumb && !imgFailed ? withToken(item.thumb, token) : null;
@@ -136,8 +138,8 @@ function NewVideoCard({
         <span className="rail-card__body">
           <span className="rail-card__title">{title}</span>
           <span className="rail-card__meta">
-            {formattedDate || "Recently added"}
-            {isWatched ? " · Watched" : ""}
+            {formattedDate || t.justAddedFallback}
+            {isWatched ? ` · ${t.watched}` : ""}
           </span>
         </span>
       </button>
@@ -148,8 +150,8 @@ function NewVideoCard({
             type="button"
             data-card-action="delete"
             className="card-icon-btn card-icon-btn--danger"
-            aria-label={`Delete ${title}`}
-            title={`Delete ${title}`}
+            aria-label={`${t.deleteBtn} ${title}`}
+            title={t.deleteBtn}
             onClick={() => onDelete(item)}
           >
             <TrashIcon size={13} />
@@ -160,7 +162,7 @@ function NewVideoCard({
             type="button"
             data-card-action="favorite"
             className={"card-icon-btn" + (isSaved ? " card-icon-btn--saved" : "")}
-            aria-label={isSaved ? `Remove ${title} from My List` : `Save ${title} to My List`}
+            aria-label={isSaved ? t.removeFromMyList : t.saveToMyList}
             aria-pressed={isSaved}
             onClick={() => onToggleFavorite(id)}
           >
@@ -171,12 +173,12 @@ function NewVideoCard({
           type="button"
           data-card-action="preview"
           className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
-          aria-label={`${previewing ? "Stop" : "Play"} live preview for ${title}`}
+          aria-label={previewing ? t.stopLivePreview : t.playLivePreview}
           aria-pressed={previewing}
           onClick={() => (previewing ? stopPreview() : startPreview())}
         >
           {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
-          <span>{previewing ? "Stop" : "Preview"}</span>
+          <span>{previewing ? t.stop : t.preview}</span>
         </button>
       </div>
 
@@ -201,6 +203,7 @@ export default function NewVideos({
   onToggleFavorite,
   onDelete,
 }: Props) {
+  const { t } = useI18n();
   const trackRef = useRef<HTMLDivElement>(null);
   const latest = useMemo(
     () =>
@@ -219,10 +222,10 @@ export default function NewVideos({
       <section className="rail-section rail-section--loading" id="recent" aria-labelledby="new-videos-title" aria-busy="true">
         <div className="section-head">
           <div>
-            <h2 className="section-title" id="new-videos-title">Recently added</h2>
+            <h2 className="section-title" id="new-videos-title">{t.recentlyAdded}</h2>
           </div>
         </div>
-        <div className="rail-track" role="list" aria-label="Loading recently added videos">
+        <div className="rail-track" role="list" aria-label={t.recentlyAdded}>
           {Array.from({ length: 5 }, (_, index) => (
             <div key={index} className="rail-skeleton" role="listitem">
               <span className="skeleton-box rail-skeleton__poster" />
@@ -245,20 +248,20 @@ export default function NewVideos({
     <section className="rail-section" id="recent" aria-labelledby="new-videos-title">
       <div className="section-head">
         <div>
-          <h2 className="section-title" id="new-videos-title">Recently added</h2>
+          <h2 className="section-title" id="new-videos-title">{t.recentlyAdded}</h2>
         </div>
         {latest.length > 2 && (
           <div className="rail-controls">
-            <button type="button" className="icon-circle" aria-label="Scroll to previous new videos" onClick={() => scroll(-1)}>
+            <button type="button" className="icon-circle" aria-label={t.scrollPrev} onClick={() => scroll(-1)}>
               <ChevronLeftIcon size={18} />
             </button>
-            <button type="button" className="icon-circle" aria-label="Scroll to more new videos" onClick={() => scroll(1)}>
+            <button type="button" className="icon-circle" aria-label={t.scrollNext} onClick={() => scroll(1)}>
               <ChevronRightIcon size={18} />
             </button>
           </div>
         )}
       </div>
-      <div className="rail-track" ref={trackRef} role="list" aria-label="Recently added videos">
+      <div className="rail-track" ref={trackRef} role="list" aria-label={t.recentlyAdded}>
         {latest.map((item) => {
           const id = String(item.id);
           return (

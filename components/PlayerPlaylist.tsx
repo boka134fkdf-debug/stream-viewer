@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatDuration, type Durations } from "../lib/durations";
 import { withToken, type StreamItem } from "../lib/api";
+import { useI18n } from "../lib/i18n";
 import type { Watched } from "../lib/watched";
 import { FilmIcon } from "./Brand";
 import { CheckIcon, CloseIcon, PlayIcon, SearchIcon } from "./Icons";
@@ -17,6 +18,7 @@ interface Props {
 }
 
 export default function PlayerPlaylist({ items, currentId, token, durations, watched, onSelect }: Props) {
+  const { t } = useI18n();
   const [filter, setFilter] = useState("");
   const currentRef = useRef<HTMLButtonElement | null>(null);
 
@@ -37,10 +39,10 @@ export default function PlayerPlaylist({ items, currentId, token, durations, wat
   const nextDuration = next ? formatDuration(next.duration ?? durations[String(next.id)]) : "";
 
   return (
-    <aside className="playlist" aria-label="Up next queue">
+    <aside className="playlist" aria-label={t.upNext}>
       <div className="playlist__head">
         <div>
-          <h2>Up next</h2>
+          <h2>{t.upNext}</h2>
         </div>
         <span className="count-pill">
           {currentIndex >= 0 ? `${currentIndex + 1} / ${items.length}` : `${items.length}`}
@@ -63,9 +65,9 @@ export default function PlayerPlaylist({ items, currentId, token, durations, wat
               {nextDuration && <span className="duration duration--mini">{nextDuration}</span>}
             </span>
             <span className="upnext-card__info">
-              <span className="upnext-card__tag">Play next</span>
-              <span className="upnext-card__title">{next.title || `Stream ${currentIndex + 2}`}</span>
-              <span className="upnext-card__meta">{next.resolution || next.label || "Stream"}</span>
+              <span className="upnext-card__tag">{t.playNext}</span>
+              <span className="upnext-card__title">{next.title || `${t.streamFallback} ${currentIndex + 2}`}</span>
+              <span className="upnext-card__meta">{next.resolution || next.label || t.streamFallback}</span>
             </span>
           </button>
         </div>
@@ -79,13 +81,13 @@ export default function PlayerPlaylist({ items, currentId, token, durations, wat
           <input
             type="search"
             className="playlist__search-input"
-            placeholder="Filter queue…"
-            aria-label="Filter playlist queue"
+            placeholder={t.filterQueue}
+            aria-label={t.filterQueue}
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
           />
           {filter && (
-            <button type="button" className="playlist__search-clear" aria-label="Clear queue filter" onClick={() => setFilter("")}>
+            <button type="button" className="playlist__search-clear" aria-label={t.clearSearch} onClick={() => setFilter("")}>
               <CloseIcon size={13} />
             </button>
           )}
@@ -93,7 +95,7 @@ export default function PlayerPlaylist({ items, currentId, token, durations, wat
       )}
 
       {filteredItems.length === 0 ? (
-        <p className="playlist__empty">{items.length === 0 ? "No videos in the queue." : "No matching videos in queue."}</p>
+        <p className="playlist__empty">{items.length === 0 ? t.queueEmpty : t.queueNoMatch}</p>
       ) : (
         <ol className="playlist__items">
           {filteredItems.map(({ item, index }) => {
@@ -135,17 +137,17 @@ export default function PlayerPlaylist({ items, currentId, token, durations, wat
                   <span className="playlist__details">
                     <span className="playlist__topline">
                       <span className={"playlist__label" + (isCurrent ? " playlist__label--now" : "")}>
-                        {isCurrent ? "Now playing" : isUpNext ? "Up next" : `#${index + 1}`}
+                        {isCurrent ? t.nowPlaying : isUpNext ? t.upNext : `#${index + 1}`}
                       </span>
                       {isWatched && !isCurrent && (
-                        <span className="playlist__watched" aria-label="Watched">
+                        <span className="playlist__watched" aria-label={t.watched}>
                           <CheckIcon size={11} />
                         </span>
                       )}
                     </span>
                     <span className="playlist__title">{title}</span>
                     <span className="playlist__meta">
-                      {[item.label, item.resolution].filter(Boolean).join(" · ") || "Stream"}
+                      {[item.label, item.resolution].filter(Boolean).join(" · ") || t.streamFallback}
                     </span>
                   </span>
                 </button>
