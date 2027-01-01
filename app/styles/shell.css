@@ -14,7 +14,7 @@
 .topbar {
   position: sticky;
   top: 0;
-  z-index: 40;
+  z-index: 50; /* above the tab bar (40) so the settings sheet covers it */
   padding-top: env(safe-area-inset-top);
   isolation: isolate;
 }
@@ -284,6 +284,16 @@ html[data-theme="light"] .seg__opt[aria-pressed="true"] {
   box-shadow: 0 1px 2px rgba(27, 26, 23, 0.14), 0 0 0 1px var(--line);
 }
 
+.prefs__backdrop {
+  display: none;
+}
+
+@media (max-width: 767px) {
+  .prefs__backdrop {
+    display: block;
+  }
+}
+
 /* ---------- Bottom tab bar (phones) ---------- */
 .bottom-nav {
   display: none;
@@ -347,15 +357,26 @@ html[data-theme="light"] .seg__opt[aria-pressed="true"] {
   }
 
   /* Settings becomes a bottom sheet on phones. */
+  .prefs__backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 0;
+    background: var(--scrim);
+    animation: fade-in var(--t-base) var(--ease) both;
+  }
+
   .prefs__panel {
     position: fixed;
+    z-index: 1;
     top: auto;
     right: 0;
     bottom: 0;
     left: 0;
     width: auto;
-    max-height: 82dvh;
-    padding-bottom: env(safe-area-inset-bottom);
+    max-height: calc(100dvh - 72px - env(safe-area-inset-top));
+    padding-bottom: calc(env(safe-area-inset-bottom) + 24px);
+    -webkit-overflow-scrolling: touch;
+    touch-action: pan-y;
     border-bottom: 0;
     border-radius: 16px 16px 0 0;
     animation: sheet-in var(--t-slow) var(--ease) both;

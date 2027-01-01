@@ -68,6 +68,17 @@ export default function ThemeSwitcher({
     return () => mq.removeEventListener("change", sync);
   }, [pref]);
 
+  // On phones the settings are a modal sheet: stop the page behind it from scrolling.
+  useEffect(() => {
+    if (!open || !window.matchMedia("(max-width: 767px)").matches) return;
+    const html = document.documentElement;
+    const prev = html.style.overflow;
+    html.style.overflow = "hidden";
+    return () => {
+      html.style.overflow = prev;
+    };
+  }, [open]);
+
   useEffect(() => {
     if (!open) return;
     const onDown = (e: Event) => {
@@ -104,6 +115,8 @@ export default function ThemeSwitcher({
         <SettingsIcon size={18} />
         <span className="prefs__btn-label">{full ? "Settings" : "Appearance"}</span>
       </button>
+
+      {open && <div className="prefs__backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
 
       {open && (
         <div id="prefs-panel" className="prefs__panel" role="dialog" aria-label={full ? "Settings" : "Appearance"}>
