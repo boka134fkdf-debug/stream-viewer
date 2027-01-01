@@ -71,7 +71,7 @@ function rewriteM3u8(text: string, baseUrl: string, referer: string, queryToken:
     .join("\n");
 }
 
-const STREAM_CACHE_TTL_MS = 60_000;
+const STREAM_CACHE_TTL_MS = 10_000;
 const PUBLIC_CACHE_TTL_MS = 15 * 60_000;
 const PREVIEW_CACHE_TTL_MS = 10 * 60_000;
 const SEGMENTS_CACHE_TTL_MS = 3 * 60 * 60_000;
@@ -79,18 +79,24 @@ type PublicPageData = { items: unknown[]; page: number; page_size: number; has_m
 const publicPageMemCache = new Map<string, { base: string; at: number; data: PublicPageData }>();
 const streamByIdMemCache = new Map<string, { base: string; at: number; item: any }>();
 const publicItemMemCache = new Map<string, { base: string; at: number; item: unknown }>();
-const previewMemCache = new Map<string, { at: number; template: string }>();
 
-function invalidateStreamsCache(env?: Env, ctx?: ExecutionContext) {
+async function invalidateStreamsCache(env?: Env, ctx?: ExecutionContext, wait = false): Promise<void> {
   publicPageMemCache.clear();
   streamByIdMemCache.clear();
   publicItemMemCache.clear();
-  previewMemCache.clear();
   if (env?.SYNC_DISPATCHER) {
     const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
-    const task = env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/cache/clear", { method: "POST" }).catch(() => {});
-    if (ctx) ctx.waitUntil(task);
-    else void task;
+    const task = env.SYNC_DISPATCHER.get(id)
+      .fetch("https://sync-dispatcher/cache/clear", { method: "POST" })
+      .then(() => undefined)
+      .catch(() => undefined);
+    if (wait) {
+      await task;
+    } else if (ctx) {
+      ctx.waitUntil(task);
+    } else {
+      void task;
+    }
   }
 }
 
@@ -325,21 +331,9 @@ async function handleStreamPreview(
   queryToken: string | null,
   ctx?: ExecutionContext
 ): Promise<Response> {
-  const memHit = previewMemCache.get(streamId);
-  if (memHit && Date.now() - memHit.at < PREVIEW_CACHE_TTL_MS) {
-    return new Response(applyTokenToPreview(memHit.template, queryToken), {
-      headers: {
-        "Content-Type": "application/vnd.apple.mpegurl",
-        "Cache-Control": "private, max-age=300",
-        "X-Cache": "HIT-MEM",
-        ...corsHeaders(env),
-      },
-    });
-  }
-
+  // Use shared Durable Object cache (no isolate RAM cache) so any sync/clear invalidates previews globally.
   const doHit = await readDoCache(env, `preview:${streamId}`);
   if (typeof doHit === "string" && doHit.startsWith("#EXTM3U")) {
-    previewMemCache.set(streamId, { at: Date.now(), template: doHit });
     return new Response(applyTokenToPreview(doHit, queryToken), {
       headers: {
         "Content-Type": "application/vnd.apple.mpegurl",
@@ -384,7 +378,6 @@ async function handleStreamPreview(
     // Build a token-free template for caching, then inject queryToken for native HLS callers.
     const template = buildPreviewM3u8(text, effectiveUrl, pageUrl, null);
     if (!template) return json(env, { error: "Playlist has no segments" }, 404);
-    previewMemCache.set(streamId, { at: Date.now(), template });
     writeDoCache(env, ctx, `preview:${streamId}`, template, PREVIEW_CACHE_TTL_MS);
 
     return new Response(applyTokenToPreview(template, queryToken), {
@@ -1159,6 +1152,9 @@ export class SyncDispatcher {
           const automaticKeys = await this.state.storage.list<number>({ prefix: "automatic:" });
           if (automaticKeys.size > 0) await this.state.storage.delete([...automaticKeys.keys()]);
         }
+        // Always clear cached pages/items/previews whenever a sync workflow is dispatched.
+        const cacheKeys = await this.state.storage.list({ prefix: "cache:" });
+        if (cacheKeys.size > 0) await this.state.storage.delete([...cacheKeys.keys()]);
         if (mode === "automatic" && automaticKey) await this.state.storage.put(automaticKey, Date.now());
         if (mode !== "retry") {
           const queued: SyncProgress = {
@@ -1314,7 +1310,7 @@ async function checkStreamAndMaybeSync(env: Env, streamId: string, syncAll: bool
     }
   }
 
-  const item = await fetchStreamById(env, streamId);
+  const item = await fetchStreamById(env, streamId, true);
   if (!item) return json(env, { error: "Stream ID not found." }, 404);
 
   if (typeof item.url !== "string" || !item.url) return json(env, { error: "Item missing encrypted url." }, 400);
@@ -1323,11 +1319,14 @@ async function checkStreamAndMaybeSync(env: Env, streamId: string, syncAll: bool
   if (!pageUrl) return json(env, { error: "Could not decrypt stream url." }, 400);
   // Always read the latest segments from the API so a finished sync is seen immediately.
   const segments = await fetchSegments(env, streamId, null);
-  if (!segments) return await startAutomaticSync(env, syncAll ? undefined : streamId);
+  if (!segments) {
+    await invalidateStreamsCache(env, undefined, true);
+    return await startAutomaticSync(env, syncAll ? undefined : streamId);
+  }
   const playlistUrl = await decryptUrl(segments.segmentUrl, env);
   if (!playlistUrl) return json(env, { error: "Could not decrypt segmentUrl." }, 400);
   if (await isStreamExpired(env, playlistUrl, pageUrl)) {
-    invalidateStreamsCache(env);
+    await invalidateStreamsCache(env, undefined, true);
     return await startAutomaticSync(env, syncAll ? undefined : streamId);
   }
   return json(env, { ready: true, child_url: playlistUrl, page_url: pageUrl });
@@ -1370,10 +1369,12 @@ async function handleSyncSegmentsCache(req: Request, env: Env): Promise<Response
     }),
   });
   const data: any = await response.json().catch(() => ({}));
+  streamByIdMemCache.delete(streamId);
+  publicItemMemCache.delete(streamId);
   return json(env, data, response.status);
 }
 
-async function handleSyncProgressCallback(req: Request, env: Env): Promise<Response> {
+async function handleSyncProgressCallback(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const secret = env.GITHUB_SYNC_CALLBACK_SECRET || "";
   const authorization = req.headers.get("Authorization") || "";
   if (!secret) return json(env, { error: "Sync callback is not configured on the server." }, 503);
@@ -1414,6 +1415,9 @@ async function handleSyncProgressCallback(req: Request, env: Env): Promise<Respo
     body: JSON.stringify(payload),
   });
   const data: any = await response.json();
+  if (payload.status === "completed" || payload.status === "failed") {
+    await invalidateStreamsCache(env, ctx, true);
+  }
   return json(env, data, response.status);
 }
 
@@ -1435,7 +1439,7 @@ async function readSyncProgress(env: Env): Promise<Response> {
   }
 }
 
-async function handleStartupSyncCheck(req: Request, env: Env): Promise<Response> {
+async function handleStartupSyncCheck(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   let payload: any;
   try {
     payload = await req.json();
@@ -1445,10 +1449,11 @@ async function handleStartupSyncCheck(req: Request, env: Env): Promise<Response>
   if (typeof payload?.stream_id !== "string" || !payload.stream_id) {
     return json(env, { error: "A stream_id is required for the startup check." }, 400);
   }
+  await invalidateStreamsCache(env, ctx, true);
   return await checkStreamAndMaybeSync(env, payload.stream_id, true);
 }
 
-async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
+async function handleSyncRetry(req: Request, env: Env, ctx?: ExecutionContext): Promise<Response> {
   const secret = env.GITHUB_SYNC_CALLBACK_SECRET || "";
   const authorization = req.headers.get("Authorization") || "";
   if (!secret) return json(env, { error: "Sync callback is not configured on the server." }, 503);
@@ -1484,6 +1489,7 @@ async function handleSyncRetry(req: Request, env: Env): Promise<Response> {
     return json(env, { error: `Preflight retry limit (${maxRetries}) reached.` }, 409);
   }
 
+  await invalidateStreamsCache(env, ctx, true);
   const result = await dispatchCoordinated(env, {
     retry_attempt: String(retryAttempt + 1),
     stream_id: payload.stream_filter,
@@ -1510,14 +1516,14 @@ export default {
 
     if (req.method === "POST" && url.pathname === "/api/sync/retry") {
       try {
-        return await handleSyncRetry(req, env);
+        return await handleSyncRetry(req, env, ctx);
       } catch (err) {
         return json(env, { error: String((err as Error)?.message || err) }, 500);
       }
     }
     if (req.method === "POST" && url.pathname === "/api/sync/progress") {
       try {
-        return await handleSyncProgressCallback(req, env);
+        return await handleSyncProgressCallback(req, env, ctx);
       } catch (err) {
         return json(env, { error: String((err as Error)?.message || err) }, 500);
       }
@@ -1661,7 +1667,7 @@ export default {
         return await readSyncProgress(env);
       }
       if (req.method === "POST" && url.pathname === "/api/sync/check") {
-        return await handleStartupSyncCheck(req, env);
+        return await handleStartupSyncCheck(req, env, ctx);
       }
 
       const m = url.pathname.match(/^\/api\/streams\/([^/]+)\/resolve$/);
@@ -1672,7 +1678,7 @@ export default {
 
       if (req.method === "POST" && m) {
         const streamId = decodeURIComponent(m[1]);
-        const item = await fetchStreamById(env, streamId);
+        const item = await fetchStreamById(env, streamId, true);
         if (!item) return json(env, { error: "Stream ID not found" }, 404);
         if (!item.url) return json(env, { error: "Item missing encrypted url" }, 400);
 
@@ -1680,9 +1686,9 @@ export default {
         const pageUrl = await decryptUrl(item.url, env);
         if (!pageUrl) return json(env, { error: "Could not decrypt stream url" }, 400);
 
-        // 1) Preferred: use the synced segments metadata from the API (no scraping)
+        // 1) Always fetch fresh segments metadata from the API (never from stale cache)
         //    and read segment count from the Worker DO cache.
-        const segments = await fetchSegments(env, streamId, item);
+        const segments = await fetchSegments(env, streamId, null);
         if (segments) {
           const childUrl = await decryptUrl(segments.segmentUrl, env);
           if (!childUrl) return json(env, { error: "Could not decrypt segmentUrl" }, 400);
@@ -1706,7 +1712,7 @@ export default {
       }
 
       if (req.method === "POST" && url.pathname === "/api/sync") {
-        invalidateStreamsCache(env, ctx);
+        await invalidateStreamsCache(env, ctx, true);
         return await handleSync(env);
       }
 
@@ -1735,7 +1741,7 @@ export default {
         if (body.shard === undefined && url.searchParams.has("shard")) {
           body.shard = url.searchParams.get("shard");
         }
-        invalidateStreamsCache(env, ctx);
+        await invalidateStreamsCache(env, ctx, true);
         return env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/scheduled", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -1762,11 +1768,13 @@ export default {
     const cronCooldownMin = Math.max(5, defaultMin - 15);
     const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
     ctx.waitUntil(
-      env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/scheduled", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ force: false, interval_minutes: cronCooldownMin }),
-      })
+      invalidateStreamsCache(env, ctx, true).then(() =>
+        env.SYNC_DISPATCHER!.get(id).fetch("https://sync-dispatcher/scheduled", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ force: false, interval_minutes: cronCooldownMin }),
+        })
+      )
     );
   },
 };

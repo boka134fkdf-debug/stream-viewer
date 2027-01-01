@@ -30,6 +30,10 @@ export default function SyncButton({ token, onStarted }: { token: string; onStar
     setStatus("busy");
     setMessage("");
     try {
+      sessionStorage.removeItem("stream-viewer-streams-cache");
+      sessionStorage.removeItem("stream-viewer-prepared-stream");
+    } catch {}
+    try {
       const res = await apiFetch(token, "/api/sync", { method: "POST" });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data?.error ? String(data.error) : `Could not start sync (HTTP ${res.status})`);

@@ -135,6 +135,13 @@ function saveCachedStreams(items: StreamItem[], page: number, hasMore: boolean) 
   } catch {}
 }
 
+function clearCachedStreams() {
+  try {
+    sessionStorage.removeItem(STREAM_CACHE_KEY);
+    sessionStorage.removeItem(PREPARED_STREAM_KEY);
+  } catch {}
+}
+
 export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const { t } = useI18n();
   const router = useRouter();
@@ -182,6 +189,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const smartSyncRequestRef = useRef(0);
   const startupCheckRef = useRef(false);
   const autoRefreshRef = useRef<{ id: string; at: number } | null>(null);
+  const loadStreamsRef = useRef<((forceRefresh?: boolean) => Promise<void>) | null>(null);
   const selectRef = useRef<((item: StreamItem, preResolved?: PreparedStream | null, resumeOverride?: number) => Promise<void>) | null>(null);
   const syncProgressRef = useRef<HTMLElement>(null);
   const deleteModalRef = useRef<HTMLElement>(null);
@@ -394,6 +402,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [token]);
 
   const onSyncStarted = useCallback((scope: "all" | "stream" = "all", streamId: string | null = null) => {
+    clearCachedStreams();
     setSyncProgress((current) =>
       current && ["queued", "running"].includes(current.status)
         ? current
@@ -443,8 +452,15 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
         }
         idleChecks = 0;
         setSyncProgress(latest);
-        if (latest.status === "queued" || latest.status === "running") schedule(2_000);
-        else setMonitoringSync(false);
+        if (latest.status === "queued" || latest.status === "running") {
+          schedule(2_000);
+        } else {
+          setMonitoringSync(false);
+          if (latest.status === "completed") {
+            clearCachedStreams();
+            void loadStreamsRef.current?.(true);
+          }
+        }
       } catch (err) {
         if (cancelled) return;
         if (err instanceof AuthError) {
@@ -475,6 +491,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   const checkLibraryOnStartup = useCallback(
     async (item: StreamItem) => {
       try {
+        clearCachedStreams();
         const current = await readSyncProgress();
         if (current.status === "queued" || current.status === "running") {
           setSyncProgress(current);
@@ -640,6 +657,10 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
   }, [token]);
 
   useEffect(() => {
+    loadStreamsRef.current = loadStreams;
+  }, [loadStreams]);
+
+  useEffect(() => {
     void loadStreams(false);
   }, [loadStreams]);
 
@@ -716,6 +737,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
               return;
             }
             autoRefreshRef.current = { id, at: Date.now() };
+            clearCachedStreams();
             const dur = videoRef.current?.duration || item.duration || 0;
             if (resumeAt > 2 && Number.isFinite(dur) && dur > 0) {
               setProgressMap(saveProgress(id, resumeAt, dur));
