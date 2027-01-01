@@ -211,5 +211,69 @@ class IosH264SelectionTests(unittest.TestCase):
         self.assertEqual(flattened, list(range(10)))
 
 
+class SegmentsCacheAndPayloadTests(unittest.IsolatedAsyncioTestCase):
+    async def test_push_segments_omits_segments_url_from_db_payload(self):
+        client = Mock()
+        with patch.object(sync_segments, "request_with_retry", new=AsyncMock()) as req_mock:
+            await sync_segments.push_segments(
+                "https://api.example/api/external",
+                client,
+                "stream-42",
+                "enc-playlist",
+                thumbnail_url="enc-thumb",
+                duration=123.6,
+            )
+
+        req_mock.assert_awaited_once()
+        _, args, kwargs = req_mock.mock_calls[0]
+        self.assertEqual(args[1], sync_segments.SEGMENTS_HTTP_METHOD)
+        self.assertEqual(args[2], "https://api.example/api/external/streams/stream-42/segments")
+        sent_segments = kwargs["json"]["segments"]
+        self.assertNotIn("segmentsUrl", sent_segments)
+        self.assertEqual(
+            sent_segments,
+            {
+                "segmentUrl": "enc-playlist",
+                "thumbnailUrl": "enc-thumb",
+                "durationSeconds": 124,
+            },
+        )
+
+    async def test_push_segments_to_worker_cache_posts_with_auth(self):
+        response = Mock(status_code=200, is_success=True)
+        client = Mock()
+        client.post = AsyncMock(return_value=response)
+
+        with (
+            patch.object(sync_segments, "WORKER_API_BASE_URL", "https://worker.example"),
+            patch.object(sync_segments, "SYNC_RETRY_CALLBACK_SECRET", "callback-secret"),
+        ):
+            ok = await sync_segments.push_segments_to_worker_cache(client, "stream-42", ["enc-seg-1", "enc-seg-2"])
+
+        self.assertTrue(ok)
+        client.post.assert_awaited_once_with(
+            "https://worker.example/api/sync/segments-cache",
+            headers={"Authorization": "Bearer callback-secret"},
+            json={
+                "stream_id": "stream-42",
+                "segments_url": ["enc-seg-1", "enc-seg-2"],
+            },
+            timeout=15.0,
+        )
+
+    async def test_push_segments_to_worker_cache_skips_when_unconfigured(self):
+        client = Mock()
+        client.post = AsyncMock()
+
+        with (
+            patch.object(sync_segments, "WORKER_API_BASE_URL", ""),
+            patch.object(sync_segments, "SYNC_RETRY_CALLBACK_SECRET", ""),
+        ):
+            ok = await sync_segments.push_segments_to_worker_cache(client, "stream-42", ["enc-seg-1"])
+
+        self.assertFalse(ok)
+        client.post.assert_not_awaited()
+
+
 if __name__ == "__main__":
     unittest.main()

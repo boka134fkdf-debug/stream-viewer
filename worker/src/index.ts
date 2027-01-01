@@ -74,6 +74,7 @@ function rewriteM3u8(text: string, baseUrl: string, referer: string, queryToken:
 const STREAM_CACHE_TTL_MS = 60_000;
 const PUBLIC_CACHE_TTL_MS = 5 * 60_000;
 const PREVIEW_CACHE_TTL_MS = 10 * 60_000;
+const SEGMENTS_CACHE_TTL_MS = 3 * 60 * 60_000;
 let streamsCache: { base: string; at: number; items: any[] } | null = null;
 let publicStreamsMemCache: { base: string; at: number; items: unknown[] } | null = null;
 const previewMemCache = new Map<string, { at: number; template: string }>();
@@ -112,6 +113,40 @@ function writeDoCache(env: Env, ctx: ExecutionContext | undefined, key: string, 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ key, value, ttl_ms: ttlMs }),
     })
+    .catch(() => {});
+  if (ctx) ctx.waitUntil(task);
+  else void task;
+}
+
+async function readDoSegmentsCache(
+  env: Env,
+  streamId: string,
+  metaOnly = false
+): Promise<{ hit: boolean; segments_url: string[]; segments_count: number }> {
+  const empty = { hit: false, segments_url: [], segments_count: 0 };
+  if (!env.SYNC_DISPATCHER) return empty;
+  try {
+    const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+    const qs = `id=${encodeURIComponent(streamId)}${metaOnly ? "&meta=1" : ""}`;
+    const res = await env.SYNC_DISPATCHER.get(id).fetch(`https://sync-dispatcher/segcache/get?${qs}`);
+    if (!res.ok) return empty;
+    const data: any = await res.json();
+    if (!data?.hit) return empty;
+    return {
+      hit: true,
+      segments_url: Array.isArray(data.segments_url) ? data.segments_url : [],
+      segments_count: typeof data.segments_count === "number" ? data.segments_count : 0,
+    };
+  } catch {
+    return empty;
+  }
+}
+
+function deleteDoSegmentsCache(env: Env, ctx: ExecutionContext | undefined, streamId: string) {
+  if (!env.SYNC_DISPATCHER) return;
+  const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+  const task = env.SYNC_DISPATCHER.get(id)
+    .fetch(`https://sync-dispatcher/segcache/delete?id=${encodeURIComponent(streamId)}`, { method: "POST" })
     .catch(() => {});
   if (ctx) ctx.waitUntil(task);
   else void task;
@@ -388,11 +423,11 @@ async function publicItem(item: any, env: Env) {
 
 interface SyncedSegments {
   segmentUrl: string; // encrypted
-  segmentsUrl: string[]; // encrypted
+  segmentsUrl?: string[]; // legacy optional; segment URLs are now cached in Worker DO (segcache:*)
 }
 
 /**
- * Get the synced (encrypted) segments for a stream.
+ * Get the synced (encrypted) segments metadata for a stream.
  * Uses item.segments when the list endpoint already returns it,
  * otherwise GET /streams/{id}/segments. Returns null if the stream was never synced.
  */
@@ -413,7 +448,7 @@ async function fetchSegments(env: Env, streamId: string, item: any): Promise<Syn
   if (!segments || typeof segments !== "object" || !segments.segmentUrl) return null;
   return {
     segmentUrl: segments.segmentUrl,
-    segmentsUrl: Array.isArray(segments.segmentsUrl) ? segments.segmentsUrl : [],
+    segmentsUrl: Array.isArray(segments.segmentsUrl) ? segments.segmentsUrl : undefined,
   };
 }
 
@@ -779,6 +814,98 @@ export class SyncDispatcher {
       const keys = await this.state.storage.list({ prefix: "cache:" });
       if (keys.size > 0) await this.state.storage.delete([...keys.keys()]);
       return json(this.env, { ok: true, cleared: keys.size });
+    }
+
+    // Separate `segcache:` namespace stores synced segment URLs per stream so sync completion
+    // (which clears `cache:` metadata/previews) does not wipe freshly synced segment lists.
+    if (request.method === "GET" && pathname === "/segcache/get") {
+      const streamId = reqUrl.searchParams.get("id") || "";
+      const metaOnly = reqUrl.searchParams.get("meta") === "1";
+      if (!streamId) return json(this.env, { hit: false, segments_url: [], segments_count: 0 });
+      const metaKey = `segcache:${streamId}`;
+      const entry = await this.state.storage.get<{ exp: number; count: number; value?: string[]; chunks?: number }>(metaKey);
+      if (!entry || Date.now() > entry.exp) {
+        return json(this.env, { hit: false, segments_url: [], segments_count: 0 });
+      }
+      if (metaOnly) {
+        return json(this.env, { hit: true, segments_url: [], segments_count: entry.count });
+      }
+      if (typeof entry.chunks === "number" && entry.chunks > 0) {
+        const parts: string[] = [];
+        for (let i = 0; i < entry.chunks; i++) {
+          const part = await this.state.storage.get<string>(`${metaKey}:c${i}`);
+          if (typeof part !== "string") {
+            return json(this.env, { hit: false, segments_url: [], segments_count: 0 });
+          }
+          parts.push(part);
+        }
+        try {
+          const parsed = JSON.parse(parts.join(""));
+          return json(this.env, {
+            hit: true,
+            segments_url: Array.isArray(parsed) ? parsed : [],
+            segments_count: entry.count,
+          });
+        } catch {
+          return json(this.env, { hit: false, segments_url: [], segments_count: 0 });
+        }
+      }
+      return json(this.env, {
+        hit: true,
+        segments_url: Array.isArray(entry.value) ? entry.value : [],
+        segments_count: entry.count,
+      });
+    }
+
+    if (request.method === "POST" && pathname === "/segcache/put") {
+      try {
+        const body: any = await request.json();
+        const streamId = typeof body?.stream_id === "string" ? body.stream_id.trim() : "";
+        const rawSegments = body?.segments_url;
+        if (!streamId || !Array.isArray(rawSegments) || !rawSegments.every((s: unknown) => typeof s === "string")) {
+          return json(this.env, { error: "Invalid segments cache payload." }, 400);
+        }
+        const ttlMs = Number(body?.ttl_ms) || SEGMENTS_CACHE_TTL_MS;
+        const exp = Date.now() + Math.min(24 * 60 * 60_000, Math.max(60_000, ttlMs));
+        const metaKey = `segcache:${streamId}`;
+        const prev = await this.state.storage.get<{ chunks?: number }>(metaKey);
+        const serialized = JSON.stringify(rawSegments);
+        const CHUNK_SIZE = 90_000;
+        let newChunks = 0;
+        if (serialized.length > CHUNK_SIZE) {
+          newChunks = Math.ceil(serialized.length / CHUNK_SIZE);
+          const writes: Record<string, unknown> = {
+            [metaKey]: { exp, count: rawSegments.length, chunks: newChunks },
+          };
+          for (let i = 0; i < newChunks; i++) {
+            writes[`${metaKey}:c${i}`] = serialized.slice(i * CHUNK_SIZE, (i + 1) * CHUNK_SIZE);
+          }
+          await this.state.storage.put(writes);
+        } else {
+          await this.state.storage.put(metaKey, { exp, count: rawSegments.length, value: rawSegments });
+        }
+        if (prev?.chunks && prev.chunks > newChunks) {
+          const stale: string[] = [];
+          for (let i = newChunks; i < prev.chunks; i++) stale.push(`${metaKey}:c${i}`);
+          await this.state.storage.delete(stale);
+        }
+        return json(this.env, { ok: true, stream_id: streamId, segments_count: rawSegments.length, exp });
+      } catch {
+        return json(this.env, { error: "Invalid segments cache payload." }, 400);
+      }
+    }
+
+    if (request.method === "POST" && pathname === "/segcache/delete") {
+      const streamId = reqUrl.searchParams.get("id") || "";
+      if (!streamId) return json(this.env, { ok: false }, 400);
+      const metaKey = `segcache:${streamId}`;
+      const prev = await this.state.storage.get<{ chunks?: number }>(metaKey);
+      const toDelete = [metaKey];
+      if (prev?.chunks && prev.chunks > 0) {
+        for (let i = 0; i < prev.chunks; i++) toDelete.push(`${metaKey}:c${i}`);
+      }
+      await this.state.storage.delete(toDelete);
+      return json(this.env, { ok: true, deleted: toDelete.length });
     }
 
     if (pathname === "/scheduled") {
@@ -1179,6 +1306,46 @@ async function checkStreamAndMaybeSync(env: Env, streamId: string, syncAll: bool
   return json(env, { ready: true, child_url: playlistUrl, page_url: pageUrl });
 }
 
+async function handleSyncSegmentsCache(req: Request, env: Env): Promise<Response> {
+  const secret = env.GITHUB_SYNC_CALLBACK_SECRET || "";
+  const authorization = req.headers.get("Authorization") || "";
+  if (!secret) return json(env, { error: "Sync callback is not configured on the server." }, 503);
+  if (!authorization.startsWith("Bearer ") || !(await safeEqual(authorization.slice(7), secret))) {
+    return json(env, { error: "Unauthorized" }, 401);
+  }
+  if (!env.SYNC_DISPATCHER) return json(env, { error: "Sync cache storage is not configured." }, 503);
+
+  let payload: any;
+  try {
+    payload = await req.json();
+  } catch {
+    return json(env, { error: "Invalid segments cache payload." }, 400);
+  }
+  const streamId = typeof payload?.stream_id === "string" ? payload.stream_id.trim() : "";
+  const segmentsUrl = payload?.segments_url;
+  if (
+    !streamId ||
+    !Array.isArray(segmentsUrl) ||
+    segmentsUrl.length > 25_000 ||
+    !segmentsUrl.every((s: unknown) => typeof s === "string")
+  ) {
+    return json(env, { error: "Invalid segments cache payload." }, 400);
+  }
+
+  const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+  const response = await env.SYNC_DISPATCHER.get(id).fetch("https://sync-dispatcher/segcache/put", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      stream_id: streamId,
+      segments_url: segmentsUrl,
+      ttl_ms: payload?.ttl_ms,
+    }),
+  });
+  const data: any = await response.json().catch(() => ({}));
+  return json(env, data, response.status);
+}
+
 async function handleSyncProgressCallback(req: Request, env: Env): Promise<Response> {
   const secret = env.GITHUB_SYNC_CALLBACK_SECRET || "";
   const authorization = req.headers.get("Authorization") || "";
@@ -1328,6 +1495,13 @@ export default {
         return json(env, { error: String((err as Error)?.message || err) }, 500);
       }
     }
+    if (req.method === "POST" && url.pathname === "/api/sync/segments-cache") {
+      try {
+        return await handleSyncSegmentsCache(req, env);
+      } catch (err) {
+        return json(env, { error: String((err as Error)?.message || err) }, 500);
+      }
+    }
 
     const presented = await authenticate(req, url, env);
     if (!presented) return json(env, { error: "Unauthorized" }, 401);
@@ -1381,6 +1555,29 @@ export default {
         return await handleStreamPreview(decodeURIComponent(previewMatch[1]), env, queryToken, ctx);
       }
 
+      const segmentsCacheMatch = url.pathname.match(/^\/api\/streams\/([^/]+)\/segments$/);
+      if (req.method === "GET" && segmentsCacheMatch) {
+        const streamId = decodeURIComponent(segmentsCacheMatch[1]);
+        const cached = await readDoSegmentsCache(env, streamId, false);
+        return new Response(
+          JSON.stringify({
+            id: streamId,
+            cached: cached.hit,
+            segments_count: cached.segments_count,
+            segmentsUrl: cached.segments_url,
+            source: "cache",
+          }),
+          {
+            headers: {
+              "Content-Type": "application/json",
+              "Cache-Control": "private, max-age=60",
+              "X-Cache": cached.hit ? "HIT-DO" : "MISS",
+              ...corsHeaders(env),
+            },
+          }
+        );
+      }
+
       const deleteMatch = url.pathname.match(/^\/api\/streams\/([^/]+)$/);
       if (req.method === "DELETE" && deleteMatch) {
         const streamId = decodeURIComponent(deleteMatch[1]);
@@ -1395,6 +1592,7 @@ export default {
           return json(env, { error: String(message) }, upstream.status >= 400 && upstream.status < 600 ? upstream.status : 502);
         }
         invalidateStreamsCache(env, ctx);
+        deleteDoSegmentsCache(env, ctx, streamId);
         const body = upstream.status === 204 ? null : await upstream.json().catch(() => null);
         return json(env, { ok: true, id: streamId, ...(body && typeof body === "object" ? body : {}) }, 200);
       }
@@ -1423,16 +1621,18 @@ export default {
         const pageUrl = await decryptUrl(item.url, env);
         if (!pageUrl) return json(env, { error: "Could not decrypt stream url" }, 400);
 
-        // 1) Preferred: use the synced segments from the API (no scraping).
+        // 1) Preferred: use the synced segments metadata from the API (no scraping)
+        //    and read segment count from the Worker DO cache.
         const segments = await fetchSegments(env, streamId, item);
         if (segments) {
           const childUrl = await decryptUrl(segments.segmentUrl, env);
           if (!childUrl) return json(env, { error: "Could not decrypt segmentUrl" }, 400);
+          const segMeta = await readDoSegmentsCache(env, streamId, true);
           return json(env, {
             id: streamId,
             child_url: childUrl,
             page_url: pageUrl,
-            segments_count: segments.segmentsUrl.length,
+            segments_count: segMeta.hit ? segMeta.segments_count : (segments.segmentsUrl?.length ?? 0),
             source: "segments",
           });
         }

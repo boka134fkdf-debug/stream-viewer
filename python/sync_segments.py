@@ -10,14 +10,15 @@ Flow per stream:
   3. handler.scrape_variants(page_url)  -> select variant -> child_url (m3u8)
      (retried up to 10 times per stream on "No stream variants to select from")
   4. fetch the m3u8 and parse every segment URL (incl. EXT-X-MAP init segment)
-  5. encrypt segmentUrl + every segmentsUrl entry
-  6. send to /streams/{id}/segments
+  5. encrypt segmentUrl (plus optional thumbnailUrl) -> send to API /streams/{id}/segments
+  6. encrypt segmentsUrl -> store in Worker Durable Object cache (/api/sync/segments-cache)
 
-Body sent:
+Body sent to API:
 {
   "segments": {
     "segmentUrl": "<encrypted m3u8 url>",
-    "segmentsUrl": ["<encrypted segment>", ...]
+    "thumbnailUrl": "<optional encrypted thumbnail url>",
+    "durationSeconds": 1234
   }
 }
 
@@ -186,7 +187,6 @@ async def push_segments(
     client: httpx.AsyncClient,
     stream_id: str,
     segment_url: str,
-    segments_url: list[str],
     thumbnail_url: str | None = None,
     duration: float | None = None,
 ) -> None:
@@ -194,7 +194,6 @@ async def push_segments(
     body = {
         "segments": {
             "segmentUrl": segment_url,
-            "segmentsUrl": segments_url,
         }
     }
     if thumbnail_url:
@@ -203,6 +202,38 @@ async def push_segments(
     if duration:
         body["segments"]["durationSeconds"] = round(duration)
     await request_with_retry(client, SEGMENTS_HTTP_METHOD, url, json=body)
+
+
+async def push_segments_to_worker_cache(
+    client: httpx.AsyncClient,
+    stream_id: str,
+    segments_url: list[str],
+) -> bool:
+    """Best-effort cache write of encrypted segment URLs to the Worker Durable Object cache."""
+    if not WORKER_API_BASE_URL or not SYNC_RETRY_CALLBACK_SECRET:
+        return False
+    try:
+        response = await client.post(
+            f"{WORKER_API_BASE_URL}/api/sync/segments-cache",
+            headers={"Authorization": f"Bearer {SYNC_RETRY_CALLBACK_SECRET}"},
+            json={
+                "stream_id": stream_id,
+                "segments_url": segments_url,
+            },
+            timeout=15.0,
+        )
+    except httpx.HTTPError as exc:
+        print(f"[cache] {stream_id} segments cache failed: {exc}", file=sys.stderr, flush=True)
+        return False
+
+    if not response.is_success:
+        print(
+            f"[cache] {stream_id} segments cache rejected (HTTP {response.status_code}).",
+            file=sys.stderr,
+            flush=True,
+        )
+        return False
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -578,15 +609,18 @@ async def sync_one(
             enc_thumb = encrypt_url(thumb) if thumb else None
 
             enc_segment_url = encrypt_url(playlist_url)
-            enc_segments = [encrypt_url(s) for s in segments]
+            seg_count = len(segments)
 
             if dry_run:
-                print(f"[dry-run] {stream_id}: {len(enc_segments)} segments")
+                print(f"[dry-run] {stream_id}: {seg_count} segments")
             else:
-                await push_segments(api_base_url, client, stream_id, enc_segment_url, enc_segments, enc_thumb, duration)
+                await push_segments(api_base_url, client, stream_id, enc_segment_url, enc_thumb, duration)
+                if WORKER_API_BASE_URL and SYNC_RETRY_CALLBACK_SECRET:
+                    enc_segments = [encrypt_url(s) for s in segments]
+                    await push_segments_to_worker_cache(client, stream_id, enc_segments)
 
-            print(f"[ok]   {stream_id}  ({len(enc_segments)} segments, codec={codec}, thumb={'yes' if enc_thumb else 'no'}, duration={round(duration) if duration else '?'}s)")
-            return SyncResult(stream_id, True, len(enc_segments))
+            print(f"[ok]   {stream_id}  ({seg_count} segments, codec={codec}, thumb={'yes' if enc_thumb else 'no'}, duration={round(duration) if duration else '?'}s)")
+            return SyncResult(stream_id, True, seg_count)
         except Exception as exc:  # noqa: BLE001
             msg = f"{type(exc).__name__}: {exc}"
             print(f"[fail] {stream_id}  {msg}", file=sys.stderr)
