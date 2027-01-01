@@ -166,13 +166,14 @@ function applyTokenToPreview(template: string, queryToken: string | null): strin
   if (!queryToken) return template;
   const suffix = `&t=${encodeURIComponent(queryToken)}`;
   return template
-    .split("\n")
-    .map((line) => {
+    .split(/\r?\n/)
+    .map((raw) => {
+      const line = raw.trim();
       if (line.startsWith("/proxy?")) return `${line}${suffix}`;
       if (line.includes('URI="/proxy?')) {
         return line.replace(/URI="(\/proxy\?[^"]+)"/g, (_m, u) => `URI="${u}${suffix}"`);
       }
-      return line;
+      return raw;
     })
     .join("\n");
 }
@@ -329,42 +330,74 @@ async function handleStreamPreview(
   streamId: string,
   env: Env,
   queryToken: string | null,
-  ctx?: ExecutionContext
+  ctx?: ExecutionContext,
+  forceRefresh = false
 ): Promise<Response> {
+  const previewHeaders = (cacheStatus: string) => ({
+    "Content-Type": "application/vnd.apple.mpegurl",
+    // Never cache playlists in the browser: avoids serving stale expired URLs or header/query auth mismatches (401).
+    "Cache-Control": "no-store",
+    Vary: "Origin, Authorization",
+    "X-Cache": cacheStatus,
+    ...corsHeaders(env),
+  });
+
   // Use shared Durable Object cache (no isolate RAM cache) so any sync/clear invalidates previews globally.
-  const doHit = await readDoCache(env, `preview:${streamId}`);
-  if (typeof doHit === "string" && doHit.startsWith("#EXTM3U")) {
-    return new Response(applyTokenToPreview(doHit, queryToken), {
-      headers: {
-        "Content-Type": "application/vnd.apple.mpegurl",
-        "Cache-Control": "private, max-age=300",
-        "X-Cache": "HIT-DO",
-        ...corsHeaders(env),
-      },
-    });
+  if (!forceRefresh) {
+    const doHit = await readDoCache(env, `preview:${streamId}`);
+    if (typeof doHit === "string" && doHit.startsWith("#EXTM3U")) {
+      return new Response(applyTokenToPreview(doHit, queryToken), { headers: previewHeaders("HIT-DO") });
+    }
   }
 
-  const item = await fetchStreamById(env, streamId);
+  const item = await fetchStreamById(env, streamId, forceRefresh);
   if (!item || !item.url) return json(env, { error: "Stream not found" }, 404);
 
   const pageUrl = await decryptUrl(item.url, env);
   if (!pageUrl) return json(env, { error: "Could not decrypt stream url" }, 400);
 
-  const segments = await fetchSegments(env, streamId, item);
+  // Always read fresh segments from the API so a newly synced stream rebuilds previews immediately.
+  const segments = await fetchSegments(env, streamId, null);
   if (!segments) return json(env, { error: "No synced segments" }, 404);
 
   let playlistUrl = await decryptUrl(segments.segmentUrl, env);
   if (!playlistUrl) return json(env, { error: "Could not decrypt segmentUrl" }, 400);
 
+  const TRANSIENT_STATUSES = new Set([403, 429, 500, 502, 503, 504]);
+
   for (let hop = 0; hop < 3; hop++) {
     const target = new URL(playlistUrl);
     if (!hostAllowed(target, env)) return json(env, { error: "Host not allowed" }, 403);
-    const res = await fetch(target.toString(), {
+    let res = await fetch(target.toString(), {
       headers: { "User-Agent": UA, Referer: pageUrl },
       redirect: "follow",
-      cf: { cacheTtl: 180, cacheEverything: true },
-    } as RequestInit);
-    if (!res.ok) return json(env, { error: `Upstream ${res.status}` }, 502);
+    });
+    if (!res.ok && TRANSIENT_STATUSES.has(res.status)) {
+      const firstStatus = res.status;
+      await res.body?.cancel().catch(() => {});
+      await new Promise<void>((resolve) => setTimeout(resolve, 250));
+      const retryHeaders: Record<string, string> = { "User-Agent": UA, Referer: pageUrl };
+      if (firstStatus === 403 && pageUrl) {
+        try {
+          const origin = new URL(pageUrl).origin;
+          retryHeaders["Referer"] = `${origin}/`;
+          retryHeaders["Origin"] = origin;
+        } catch {}
+      }
+      res = await fetch(target.toString(), { headers: retryHeaders, redirect: "follow" });
+    }
+    if (!res.ok) {
+      if (EXPIRED_STATUSES.has(res.status)) {
+        return new Response(
+          JSON.stringify({ error: `Upstream ${res.status}`, expired: true, upstream_status: res.status }),
+          {
+            status: 502,
+            headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...corsHeaders(env) },
+          }
+        );
+      }
+      return json(env, { error: `Upstream ${res.status}` }, 502);
+    }
     const text = await res.text();
     const effectiveUrl = res.url || target.toString();
 
@@ -380,14 +413,7 @@ async function handleStreamPreview(
     if (!template) return json(env, { error: "Playlist has no segments" }, 404);
     writeDoCache(env, ctx, `preview:${streamId}`, template, PREVIEW_CACHE_TTL_MS);
 
-    return new Response(applyTokenToPreview(template, queryToken), {
-      headers: {
-        "Content-Type": "application/vnd.apple.mpegurl",
-        "Cache-Control": "private, max-age=300",
-        "X-Cache": "MISS",
-        ...corsHeaders(env),
-      },
-    });
+    return new Response(applyTokenToPreview(template, queryToken), { headers: previewHeaders("MISS") });
   }
 
   return json(env, { error: "Could not build preview playlist" }, 404);
@@ -1637,7 +1663,8 @@ export default {
 
       const previewMatch = url.pathname.match(/^\/api\/streams\/([^/]+)\/preview\.m3u8$/);
       if ((req.method === "GET" || req.method === "HEAD") && previewMatch) {
-        return await handleStreamPreview(decodeURIComponent(previewMatch[1]), env, queryToken, ctx);
+        const forcePreviewRefresh = ["1", "true"].includes((url.searchParams.get("refresh") || "").toLowerCase());
+        return await handleStreamPreview(decodeURIComponent(previewMatch[1]), env, queryToken, ctx, forcePreviewRefresh);
       }
 
       const segmentsCacheMatch = url.pathname.match(/^\/api\/streams\/([^/]+)\/segments$/);

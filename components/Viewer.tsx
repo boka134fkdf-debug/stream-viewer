@@ -374,8 +374,9 @@ export default function Viewer({ token, screen: initialScreen, onAuthFail, onLoc
 
   // Learn each stream's length and persist resume position every ~5s, on pause, and on leave.
   useEffect(() => {
+    if (currentScreen !== "player" || !active) return;
     const v = videoRef.current;
-    if (!v || !active) return;
+    if (!v) return;
     const id = String(active.id);
     let lastSavedAt = 0;
     const onDur = () => {
@@ -406,7 +407,7 @@ export default function Viewer({ token, screen: initialScreen, onAuthFail, onLoc
       v.removeEventListener("ended", onEnded);
       window.removeEventListener("pagehide", persistNow);
     };
-  }, [active]);
+  }, [active, currentScreen]);
 
   // Scene thumbnails for the scrub bar (built on this device, cached per stream).
   const [previewSrc, setPreviewSrc] = useState<PreviewSource | null>(null);

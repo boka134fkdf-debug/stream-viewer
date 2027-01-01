@@ -82,6 +82,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
   const activeRef = useRef(false);
   const hasPlayedRef = useRef(false);
   const watchdogRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const detachListenersRef = useRef<(() => void) | null>(null);
   const lastHlsErrorRef = useRef("");
   const bufferCodecsRef = useRef("");
   const externalUrlRef = useRef("");
@@ -100,6 +101,8 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
 
   const teardown = useCallback(() => {
     clearWatchdog();
+    detachListenersRef.current?.();
+    detachListenersRef.current = null;
     hlsRef.current?.destroy();
     hlsRef.current = null;
     const v = videoRef.current;
@@ -110,49 +113,57 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
     }
   }, [clearWatchdog, videoRef]);
 
-  // Real playback progress is the only thing that clears the watchdog.
-  useEffect(() => {
-    const v = videoRef.current;
-    if (!v) return;
-    const onPlaying = () => {
-      if (!activeRef.current) return;
-      hasPlayedRef.current = true;
-      clearWatchdog();
-      setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false, ended: false }));
-    };
-    const onWaiting = () => {
-      if (!activeRef.current) return;
-      setState((s) => (s.phase === "playing" ? { ...s, phase: "buffering", message: "Buffering…" } : s));
-    };
-    const onEnded = () => {
-      if (!activeRef.current) return;
-      setState((s) => ({ ...s, phase: "paused", message: "Finished", ended: true }));
-    };
-    // iOS Safari can resume playback after a stall without re-firing "playing".
-    const onTimeUpdate = () => {
-      if (!activeRef.current || v.paused || v.readyState < 3) return;
-      if (stateRef.current.phase === "buffering" || stateRef.current.phase === "loading") {
+  // Attach listeners directly to the active <video> element inside play() so SPA navigation
+  // from Home -> Watch (where <video> mounts later) never misses playing/waiting/timeupdate events.
+  const attachVideoListeners = useCallback(
+    (v: HTMLVideoElement) => {
+      detachListenersRef.current?.();
+      const onPlaying = () => {
+        if (!activeRef.current) return;
+        hasPlayedRef.current = true;
         clearWatchdog();
         setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false, ended: false }));
-      }
-    };
-    v.addEventListener("playing", onPlaying);
-    v.addEventListener("waiting", onWaiting);
-    v.addEventListener("ended", onEnded);
-    v.addEventListener("timeupdate", onTimeUpdate);
-    return () => {
-      v.removeEventListener("playing", onPlaying);
-      v.removeEventListener("waiting", onWaiting);
-      v.removeEventListener("ended", onEnded);
-      v.removeEventListener("timeupdate", onTimeUpdate);
-    };
-  }, [videoRef, clearWatchdog]);
+      };
+      const onWaiting = () => {
+        if (!activeRef.current) return;
+        setState((s) => (s.phase === "playing" ? { ...s, phase: "buffering", message: "Buffering…" } : s));
+      };
+      const onEnded = () => {
+        if (!activeRef.current) return;
+        setState((s) => ({ ...s, phase: "paused", message: "Finished", ended: true }));
+      };
+      // Also clear the loading spinner when playback visibly advances (covers iOS & Safari resume quirks).
+      const onTimeUpdate = () => {
+        if (!activeRef.current || v.paused) return;
+        if (v.readyState >= 3 || v.currentTime > 0) {
+          if (stateRef.current.phase === "buffering" || stateRef.current.phase === "loading") {
+            hasPlayedRef.current = true;
+            clearWatchdog();
+            setState((s) => ({ ...s, phase: "playing", message: "", needsTap: false, ended: false }));
+          }
+        }
+      };
+      v.addEventListener("playing", onPlaying);
+      v.addEventListener("waiting", onWaiting);
+      v.addEventListener("ended", onEnded);
+      v.addEventListener("timeupdate", onTimeUpdate);
+      detachListenersRef.current = () => {
+        v.removeEventListener("playing", onPlaying);
+        v.removeEventListener("waiting", onWaiting);
+        v.removeEventListener("ended", onEnded);
+        v.removeEventListener("timeupdate", onTimeUpdate);
+      };
+    },
+    [clearWatchdog]
+  );
 
   useEffect(
     () => () => {
       attemptRef.current++;
       activeRef.current = false;
       clearWatchdog();
+      detachListenersRef.current?.();
+      detachListenersRef.current = null;
       hlsRef.current?.destroy();
     },
     [clearWatchdog]
@@ -346,7 +357,12 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
 
   const play = useCallback(
     async (req: PlayRequest) => {
-      const video = videoRef.current;
+      let video = videoRef.current;
+      // After instant Home -> Watch SPA switch, allow up to 2 frames for <video> to mount.
+      for (let i = 0; !video && i < 2; i++) {
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        video = videoRef.current;
+      }
       if (!video) return;
       const attempt = ++attemptRef.current;
       teardown();
@@ -354,6 +370,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       hasPlayedRef.current = false;
       lastHlsErrorRef.current = "";
       bufferCodecsRef.current = "";
+      attachVideoListeners(video);
       setState({ phase: "loading", message: "Preparing player…", engine: null, needsTap: false });
 
       const HlsCtor = await loadHls();
@@ -417,12 +434,13 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
 
         setState({ phase: "loading", message: "Loading stream…", engine, needsTap: false, ended: false });
         arm();
+        attachVideoListeners(video);
         if (engine === "native") startNative(video, proxied, fail, req.startPosition, onExpiredHit);
         else if (HlsCtor) startHlsJs(HlsCtor, video, proxied, fail, arm, req.startPosition, onExpiredHit);
       };
       runEngine(0);
     },
-    [videoRef, teardown, clearWatchdog, startNative, startHlsJs]
+    [videoRef, teardown, attachVideoListeners, clearWatchdog, startNative, startHlsJs]
   );
 
   const begin = useCallback(

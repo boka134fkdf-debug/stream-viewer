@@ -29,7 +29,7 @@ export function subscribeCardPreview(listener: (activeId: string | null) => void
   return () => previewListeners.delete(listener);
 }
 
-const PREVIEW_TIMEOUT_MS = 7000;
+const PREVIEW_TIMEOUT_MS = 9000;
 
 interface Props {
   item: StreamItem;
@@ -135,18 +135,31 @@ export default function CardLivePreview({ item, token, onUnavailable }: Props) {
     video.addEventListener("timeupdate", onTimeUpdate);
 
     void (async () => {
+      let retried = false;
       try {
         const nativeOk = Boolean(video.canPlayType("application/vnd.apple.mpegurl"));
 
-        // iOS / iPadOS: feed the 3-scene highlight reel directly to Apple's native HLS player.
-        if (isAppleMobile() && nativeOk) {
-          video.disableRemotePlayback = false;
-          video.onerror = () => triggerFallback("Preview unsupported on this iPhone (AV1).");
-          video.src = `${previewBase}?t=${encodeURIComponent(token)}`;
+        const loadNative = (forceRefresh: boolean) => {
+          const qs = `t=${encodeURIComponent(token)}${forceRefresh ? "&refresh=1" : ""}`;
+          video.src = `${previewBase}?${qs}`;
           video.load();
           void video.play().catch(() => {
             if (!cancelled && !ready) triggerFallback("Tap card to open full video.");
           });
+        };
+
+        // iOS / iPadOS: feed the 3-scene highlight reel directly to Apple's native HLS player.
+        if (isAppleMobile() && nativeOk) {
+          video.disableRemotePlayback = false;
+          video.onerror = () => {
+            if (!retried && !ready && !cancelled) {
+              retried = true;
+              loadNative(true);
+              return;
+            }
+            triggerFallback("Preview unsupported on this iPhone (AV1).");
+          };
+          loadNative(false);
           return;
         }
 
@@ -172,15 +185,27 @@ export default function CardLivePreview({ item, token, onUnavailable }: Props) {
             void video.play().catch(() => {});
           });
           hls.on(HlsCtor.Events.ERROR, (_evt, data) => {
-            if (data.fatal) triggerFallback("Preview unavailable.");
+            if (!data.fatal) return;
+            if (!retried && !ready && !cancelled && hls) {
+              retried = true;
+              hls.loadSource(`${previewBase}?refresh=1`);
+              hls.startLoad();
+              return;
+            }
+            triggerFallback("Preview unavailable.");
           });
           hls.loadSource(previewBase);
           hls.attachMedia(video);
         } else if (nativeOk) {
-          video.onerror = () => triggerFallback("Preview unavailable.");
-          video.src = `${previewBase}?t=${encodeURIComponent(token)}`;
-          video.load();
-          void video.play().catch(() => triggerFallback("Preview unavailable."));
+          video.onerror = () => {
+            if (!retried && !ready && !cancelled) {
+              retried = true;
+              loadNative(true);
+              return;
+            }
+            triggerFallback("Preview unavailable.");
+          };
+          loadNative(false);
         } else {
           triggerFallback("Live preview unsupported.");
         }
