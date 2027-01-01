@@ -19,6 +19,9 @@
   left: 50%;
   z-index: 90;
   width: min(calc(100vw - 32px), 400px);
+  max-height: calc(100dvh - 32px - env(safe-area-inset-top) - env(safe-area-inset-bottom));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
   padding: 24px;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-lg);

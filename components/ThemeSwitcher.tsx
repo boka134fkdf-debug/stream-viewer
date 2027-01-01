@@ -1,8 +1,9 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import type { Settings } from "../lib/settings";
-import { SettingsIcon } from "./Icons";
+import { CloseIcon, SettingsIcon } from "./Icons";
 import SyncButton from "./SyncButton";
 
 export const THEME_KEY = "stream-viewer-theme";
@@ -22,17 +23,32 @@ function resolve(pref: Pref): "light" | "dark" {
   return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
+function syncThemeColorMeta(resolved: "light" | "dark") {
+  const color = BAR[resolved];
+  const metas = Array.from(document.querySelectorAll('meta[name="theme-color"]'));
+  if (metas.length === 0) {
+    const meta = document.createElement("meta");
+    meta.name = "theme-color";
+    meta.content = color;
+    document.head.appendChild(meta);
+    return;
+  }
+  metas.forEach((meta, index) => {
+    if (index === 0) {
+      meta.removeAttribute("media");
+      meta.setAttribute("content", color);
+    } else {
+      meta.remove();
+    }
+  });
+}
+
 function applyTheme(pref: Pref) {
   const resolved = resolve(pref);
   const root = document.documentElement;
   root.dataset.themePref = pref;
   root.dataset.theme = resolved;
-  // Keep the browser chrome (iOS status bar, Android toolbar) in step with an explicit choice.
-  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
-    if (pref === "system") return;
-    meta.removeAttribute("media");
-    meta.setAttribute("content", BAR[resolved]);
-  });
+  syncThemeColorMeta(resolved);
 }
 
 function readPref(): Pref {
@@ -40,7 +56,7 @@ function readPref(): Pref {
   return value === "light" || value === "dark" ? value : "system";
 }
 
-/** Settings popover (bottom sheet on phones): appearance, library and playback. Saved on this device. */
+/** Settings popover on desktop, full modal bottom sheet (portaled to body) on phones. */
 export default function ThemeSwitcher({
   settings,
   onChange,
@@ -54,10 +70,24 @@ export default function ThemeSwitcher({
 } = {}) {
   const [open, setOpen] = useState(false);
   const [pref, setPref] = useState<Pref>("system");
-  const root = useRef<HTMLDivElement>(null);
+  const [isMobile, setIsMobile] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
   const full = Boolean(settings && onChange);
 
-  useEffect(() => setPref(readPref()), []);
+  useEffect(() => {
+    const saved = readPref();
+    setPref(saved);
+    syncThemeColorMeta(resolve(saved));
+  }, []);
+
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    setIsMobile(mq.matches);
+    const onChangeMq = (e: MediaQueryListEvent) => setIsMobile(e.matches);
+    mq.addEventListener("change", onChangeMq);
+    return () => mq.removeEventListener("change", onChangeMq);
+  }, []);
 
   // Follow the OS while the preference is "system".
   useEffect(() => {
@@ -68,23 +98,32 @@ export default function ThemeSwitcher({
     return () => mq.removeEventListener("change", sync);
   }, [pref]);
 
-  // On phones the settings are a modal sheet: stop the page behind it from scrolling.
+  // Lock background scroll while the mobile bottom sheet is open (body + html for iOS Safari).
   useEffect(() => {
-    if (!open || !window.matchMedia("(max-width: 767px)").matches) return;
+    if (!open || !isMobile) return;
     const html = document.documentElement;
-    const prev = html.style.overflow;
+    const body = document.body;
+    const prevHtml = html.style.overflow;
+    const prevBody = body.style.overflow;
     html.style.overflow = "hidden";
+    body.style.overflow = "hidden";
     return () => {
-      html.style.overflow = prev;
+      html.style.overflow = prevHtml;
+      body.style.overflow = prevBody;
     };
-  }, [open]);
+  }, [open, isMobile]);
 
   useEffect(() => {
     if (!open) return;
     const onDown = (e: Event) => {
-      if (root.current && !root.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node | null;
+      if (!target) return;
+      if (rootRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      setOpen(false);
     };
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpen(false);
+    };
     document.addEventListener("pointerdown", onDown);
     document.addEventListener("keydown", onKey);
     return () => {
@@ -102,8 +141,108 @@ export default function ThemeSwitcher({
     } catch {}
   }
 
+  const panelContent = (
+    <div
+      id="prefs-panel"
+      ref={panelRef}
+      className={"prefs__panel" + (isMobile ? " prefs__panel--sheet" : "")}
+      role="dialog"
+      aria-modal={isMobile ? "true" : undefined}
+      aria-label={full ? "Settings" : "Appearance"}
+    >
+      {isMobile && <div className="prefs__grab" aria-hidden="true" />}
+
+      <div className="prefs__head">
+        <div className="prefs__head-copy">
+          <h2>{full ? "Settings" : "Appearance"}</h2>
+          <span className="eyebrow">Saved on this device</span>
+        </div>
+        <button
+          type="button"
+          className="prefs__close"
+          aria-label="Close settings"
+          onClick={() => setOpen(false)}
+        >
+          <CloseIcon size={18} />
+        </button>
+      </div>
+
+      <div className="prefs__body">
+        <div className="prefs__group">
+          <p className="prefs__label">Appearance</p>
+          <div className="seg" role="group" aria-label="Theme">
+            {OPTIONS.map((o) => (
+              <button
+                key={o.id}
+                type="button"
+                className="seg__opt"
+                aria-pressed={pref === o.id}
+                onClick={() => choose(o.id)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {settings && onChange && (
+          <>
+            {token && (
+              <div className="prefs__group">
+                <p className="prefs__label">Library</p>
+                <SyncButton token={token} onStarted={onSyncStart} />
+                <label className="switch">
+                  <span>
+                    <strong>Allow deleting streams</strong>
+                    <span className="switch__hint">
+                      Shows a delete button on cards and in the player. Always asks to confirm.
+                    </span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={settings.allowDelete}
+                    onChange={(e) => onChange({ allowDelete: e.target.checked })}
+                  />
+                </label>
+              </div>
+            )}
+
+            <div className="prefs__group">
+              <p className="prefs__label">Playback</p>
+              <label className="switch">
+                <span>
+                  <strong>Open in VLC automatically</strong>
+                  <span className="switch__hint">Hand streams straight to VLC. Useful for AV1 on older iPhones.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={settings.autoVlc}
+                  onChange={(e) => onChange({ autoVlc: e.target.checked })}
+                />
+              </label>
+              <label className="switch">
+                <span>
+                  <strong>Scene preview on the timeline</strong>
+                  <span className="switch__hint">Builds scrub-bar thumbnails in the background on desktop.</span>
+                </span>
+                <input
+                  type="checkbox"
+                  role="switch"
+                  checked={settings.scenePreview}
+                  onChange={(e) => onChange({ scenePreview: e.target.checked })}
+                />
+              </label>
+            </div>
+          </>
+        )}
+      </div>
+    </div>
+  );
+
   return (
-    <div className="prefs" ref={root}>
+    <div className="prefs" ref={rootRef}>
       <button
         type="button"
         className="btn btn--ghost btn--sm prefs__btn"
@@ -116,80 +255,16 @@ export default function ThemeSwitcher({
         <span className="prefs__btn-label">{full ? "Settings" : "Appearance"}</span>
       </button>
 
-      {open && <div className="prefs__backdrop" aria-hidden="true" onClick={() => setOpen(false)} />}
-
-      {open && (
-        <div id="prefs-panel" className="prefs__panel" role="dialog" aria-label={full ? "Settings" : "Appearance"}>
-          <div className="prefs__head">
-            <h2>{full ? "Settings" : "Appearance"}</h2>
-            <span className="eyebrow">Saved on this device</span>
-          </div>
-
-          <div className="prefs__group">
-            <p className="prefs__label">Appearance</p>
-            <div className="seg" role="group" aria-label="Theme">
-              {OPTIONS.map((o) => (
-                <button key={o.id} type="button" className="seg__opt" aria-pressed={pref === o.id} onClick={() => choose(o.id)}>
-                  {o.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {settings && onChange && (
-            <>
-              {token && (
-                <div className="prefs__group">
-                  <p className="prefs__label">Library</p>
-                  <SyncButton token={token} onStarted={onSyncStart} />
-                  <label className="switch">
-                    <span>
-                      <strong>Allow deleting streams</strong>
-                      <span className="switch__hint">
-                        Shows a delete button on cards and in the player. Always asks to confirm.
-                      </span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      checked={settings.allowDelete}
-                      onChange={(e) => onChange({ allowDelete: e.target.checked })}
-                    />
-                  </label>
-                </div>
-              )}
-
-              <div className="prefs__group">
-                <p className="prefs__label">Playback</p>
-                <label className="switch">
-                  <span>
-                    <strong>Open in VLC automatically</strong>
-                    <span className="switch__hint">Hand streams straight to VLC. Useful for AV1 on older iPhones.</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={settings.autoVlc}
-                    onChange={(e) => onChange({ autoVlc: e.target.checked })}
-                  />
-                </label>
-                <label className="switch">
-                  <span>
-                    <strong>Scene preview on the timeline</strong>
-                    <span className="switch__hint">Builds scrub-bar thumbnails in the background on desktop.</span>
-                  </span>
-                  <input
-                    type="checkbox"
-                    role="switch"
-                    checked={settings.scenePreview}
-                    onChange={(e) => onChange({ scenePreview: e.target.checked })}
-                  />
-                </label>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+      {open &&
+        (isMobile && typeof document !== "undefined"
+          ? createPortal(
+              <div className="prefs-sheet-root">
+                <div className="prefs__backdrop" aria-hidden="true" onClick={() => setOpen(false)} />
+                {panelContent}
+              </div>,
+              document.body
+            )
+          : panelContent)}
     </div>
   );
 }

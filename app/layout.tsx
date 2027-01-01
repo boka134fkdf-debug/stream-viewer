@@ -31,7 +31,7 @@ export const viewport: Viewport = {
 
 // Resolve the saved appearance (system | light | dark) before first paint so there is no flash.
 // Any legacy value from the old colour-mood themes falls back to "system".
-const THEME_SCRIPT = `try{var p=localStorage.getItem("stream-viewer-theme");if(p!=="light"&&p!=="dark")p="system";var d=document.documentElement;d.dataset.themePref=p;d.dataset.theme=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p}catch(e){}`;
+const THEME_SCRIPT = `try{var p=localStorage.getItem("stream-viewer-theme");if(p!=="light"&&p!=="dark")p="system";var r=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p;var d=document.documentElement;d.dataset.themePref=p;d.dataset.theme=r;var c=r==="light"?"#f6f5f2":"#0f0f11";var m=document.querySelector('meta[name="theme-color"]');if(m){m.removeAttribute("media");m.setAttribute("content",c)}}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (

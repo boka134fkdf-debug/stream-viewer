@@ -40,7 +40,7 @@
   width: min(100%, var(--container));
   height: var(--topbar-h);
   margin: 0 auto;
-  padding: 0 var(--gutter);
+  padding: 0 max(var(--gutter), env(safe-area-inset-right)) 0 max(var(--gutter), env(safe-area-inset-left));
 }
 
 .topbar__left,
@@ -188,10 +188,11 @@
   top: calc(100% + 10px);
   right: 0;
   z-index: 60;
+  display: flex;
+  flex-direction: column;
   width: min(360px, calc(100vw - 24px));
   max-height: min(640px, calc(100dvh - var(--topbar-h) - 24px));
-  overflow-y: auto;
-  overscroll-behavior: contain;
+  overflow: hidden;
   border: 1px solid var(--line-strong);
   border-radius: var(--r-lg);
   background: var(--surface-1);
@@ -205,17 +206,60 @@
   to { opacity: 1; transform: none; }
 }
 
+.prefs__grab {
+  flex: none;
+  width: 36px;
+  height: 4px;
+  margin: 8px auto 0;
+  border-radius: 2px;
+  background: var(--line-strong);
+}
+
 .prefs__head {
+  flex: none;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 16px 18px 12px;
+  padding: 14px 14px 12px 18px;
   border-bottom: 1px solid var(--line);
+}
+
+.prefs__head-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
 .prefs__head h2 {
   font-size: 17px;
+}
+
+.prefs__close {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--text-2);
+  transition: background-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease);
+}
+
+.prefs__close:hover {
+  background: var(--surface-3);
+  color: var(--text);
+}
+
+.prefs__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
 }
 
 .prefs__group {
@@ -284,14 +328,41 @@ html[data-theme="light"] .seg__opt[aria-pressed="true"] {
   box-shadow: 0 1px 2px rgba(27, 26, 23, 0.14), 0 0 0 1px var(--line);
 }
 
-.prefs__backdrop {
-  display: none;
+/* Portaled mobile settings sheet (rendered directly under <body>, above topbar & bottom-nav). */
+.prefs-sheet-root {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
 }
 
-@media (max-width: 767px) {
-  .prefs__backdrop {
-    display: block;
-  }
+.prefs__backdrop {
+  position: absolute;
+  inset: 0;
+  background: var(--scrim);
+  animation: fade-in var(--t-base) var(--ease) both;
+}
+
+.prefs__panel--sheet {
+  position: relative;
+  top: auto;
+  right: auto;
+  bottom: auto;
+  left: auto;
+  z-index: 1;
+  width: 100%;
+  max-height: min(84dvh, calc(100dvh - env(safe-area-inset-top) - 48px));
+  border-right: 0;
+  border-bottom: 0;
+  border-left: 0;
+  border-radius: 16px 16px 0 0;
+  animation: sheet-in var(--t-slow) var(--ease) both;
+}
+
+.prefs__panel--sheet .prefs__body {
+  padding-bottom: calc(32px + env(safe-area-inset-bottom));
 }
 
 /* ---------- Bottom tab bar (phones) ---------- */
@@ -300,6 +371,10 @@ html[data-theme="light"] .seg__opt[aria-pressed="true"] {
 }
 
 @media (max-width: 767px) {
+  :root {
+    --topbar-h: 52px;
+  }
+
   .bottom-nav {
     position: fixed;
     right: 0;
@@ -308,7 +383,7 @@ html[data-theme="light"] .seg__opt[aria-pressed="true"] {
     z-index: 40;
     display: grid;
     grid-template-columns: repeat(4, 1fr);
-    padding-bottom: env(safe-area-inset-bottom);
+    padding: 4px env(safe-area-inset-right) calc(6px + env(safe-area-inset-bottom)) env(safe-area-inset-left);
     border-top: 1px solid var(--line);
     background: var(--bar-bg);
     -webkit-backdrop-filter: saturate(140%) blur(16px);
@@ -337,11 +412,7 @@ html[data-theme="light"] .seg__opt[aria-pressed="true"] {
   }
 
   .app--library .app__content {
-    padding-bottom: calc(var(--tabbar-h) + env(safe-area-inset-bottom) + 16px);
-  }
-
-  .topbar__inner {
-    height: 52px;
+    padding-bottom: calc(var(--tabbar-h) + 28px + env(safe-area-inset-bottom));
   }
 
   .topbar__nav,
@@ -354,42 +425,6 @@ html[data-theme="light"] .seg__opt[aria-pressed="true"] {
 
   .app--library .topbar__lock {
     display: none;
-  }
-
-  /* Settings becomes a bottom sheet on phones. */
-  .prefs__backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 0;
-    background: var(--scrim);
-    animation: fade-in var(--t-base) var(--ease) both;
-  }
-
-  .prefs__panel {
-    position: fixed;
-    z-index: 1;
-    top: auto;
-    right: 0;
-    bottom: 0;
-    left: 0;
-    width: auto;
-    max-height: calc(100dvh - 72px - env(safe-area-inset-top));
-    padding-bottom: calc(env(safe-area-inset-bottom) + 24px);
-    -webkit-overflow-scrolling: touch;
-    touch-action: pan-y;
-    border-bottom: 0;
-    border-radius: 16px 16px 0 0;
-    animation: sheet-in var(--t-slow) var(--ease) both;
-  }
-
-  .prefs__panel::before {
-    content: "";
-    display: block;
-    width: 36px;
-    height: 4px;
-    margin: 8px auto 0;
-    border-radius: 2px;
-    background: var(--line-strong);
   }
 }
 
