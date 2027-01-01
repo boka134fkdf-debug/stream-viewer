@@ -73,7 +73,7 @@ function rewriteM3u8(text: string, baseUrl: string, referer: string, queryToken:
 
 const STREAM_CACHE_TTL_MS = 10_000;
 const PUBLIC_CACHE_TTL_MS = 15 * 60_000;
-const PREVIEW_CACHE_TTL_MS = 10 * 60_000;
+const PREVIEW_CACHE_TTL_MS = 3 * 60_000;
 const SEGMENTS_CACHE_TTL_MS = 3 * 60 * 60_000;
 type PublicPageData = { items: unknown[]; page: number; page_size: number; has_more: boolean };
 const publicPageMemCache = new Map<string, { base: string; at: number; data: PublicPageData }>();
@@ -122,6 +122,16 @@ function writeDoCache(env: Env, ctx: ExecutionContext | undefined, key: string, 
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ key, value, ttl_ms: ttlMs }),
     })
+    .catch(() => {});
+  if (ctx) ctx.waitUntil(task);
+  else void task;
+}
+
+function deleteDoCache(env: Env, ctx: ExecutionContext | undefined, key: string) {
+  if (!env.SYNC_DISPATCHER) return;
+  const id = env.SYNC_DISPATCHER.idFromName("sync-segments");
+  const task = env.SYNC_DISPATCHER.get(id)
+    .fetch(`https://sync-dispatcher/cache/delete?key=${encodeURIComponent(key)}`, { method: "POST" })
     .catch(() => {});
   if (ctx) ctx.waitUntil(task);
   else void task;
@@ -334,12 +344,13 @@ async function handleStreamPreview(
   forceRefresh = false
 ): Promise<Response> {
   const previewHeaders = (cacheStatus: string) => ({
+    ...corsHeaders(env),
     "Content-Type": "application/vnd.apple.mpegurl",
     // Never cache playlists in the browser: avoids serving stale expired URLs or header/query auth mismatches (401).
     "Cache-Control": "no-store",
+    // Place Vary AFTER corsHeaders(env) so it is not overwritten back to "Origin".
     Vary: "Origin, Authorization",
     "X-Cache": cacheStatus,
-    ...corsHeaders(env),
   });
 
   // Use shared Durable Object cache (no isolate RAM cache) so any sync/clear invalidates previews globally.
@@ -388,6 +399,7 @@ async function handleStreamPreview(
     }
     if (!res.ok) {
       if (EXPIRED_STATUSES.has(res.status)) {
+        deleteDoCache(env, ctx, `preview:${streamId}`);
         return new Response(
           JSON.stringify({ error: `Upstream ${res.status}`, expired: true, upstream_status: res.status }),
           {
@@ -878,6 +890,19 @@ export class SyncDispatcher {
       const keys = await this.state.storage.list({ prefix: "cache:" });
       if (keys.size > 0) await this.state.storage.delete([...keys.keys()]);
       return json(this.env, { ok: true, cleared: keys.size });
+    }
+
+    if (request.method === "POST" && pathname === "/cache/delete") {
+      const key = reqUrl.searchParams.get("key") || "";
+      if (!key) return json(this.env, { ok: false }, 400);
+      const baseKey = `cache:${key}`;
+      const entry = await this.state.storage.get<{ chunks?: number }>(baseKey);
+      const toDelete = [baseKey];
+      if (typeof entry?.chunks === "number" && entry.chunks > 0) {
+        for (let i = 0; i < entry.chunks; i++) toDelete.push(`${baseKey}:c${i}`);
+      }
+      await this.state.storage.delete(toDelete);
+      return json(this.env, { ok: true, deleted: toDelete.length });
     }
 
     // Separate `segcache:` namespace stores synced segment URLs per stream so sync completion

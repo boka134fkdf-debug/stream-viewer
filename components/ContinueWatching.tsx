@@ -1,13 +1,13 @@
 "use client";
 
-import { useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { withToken, type StreamItem } from "../lib/api";
 import { formatDuration } from "../lib/durations";
 import { useI18n } from "../lib/i18n";
 import { progressFraction, type ProgressMap } from "../lib/progress";
 import { FilmIcon } from "./Brand";
 import CardLivePreview from "./CardLivePreview";
-import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, PlayIcon } from "./Icons";
+import { ChevronLeftIcon, ChevronRightIcon, CloseIcon, EyeIcon, PlayIcon } from "./Icons";
 import { useCardPreviewGesture } from "../hooks/useCardPreviewGesture";
 
 interface Props {
@@ -38,13 +38,23 @@ function ContinueCard({
   const { t } = useI18n();
   const id = String(item.id);
   const cardRef = useRef<HTMLElement>(null);
-  const { previewing, holding, shouldIgnoreClick, handleUnavailable, gestureProps } = useCardPreviewGesture(
-    `continue-${id}`,
-    cardRef
-  );
+  const [imgFailed, setImgFailed] = useState(false);
+  const {
+    previewing,
+    holding,
+    note,
+    startPreview,
+    stopPreview,
+    shouldIgnoreClick,
+    handleUnavailable,
+    gestureProps,
+  } = useCardPreviewGesture(`continue-${id}`, cardRef);
 
   const title = item.title || `Stream ${id}`;
   const remaining = Math.max(0, duration - time);
+
+  useEffect(() => setImgFailed(false), [item.thumb]);
+  const src = item.thumb && !imgFailed ? withToken(item.thumb, token) : null;
 
   return (
     <article
@@ -59,13 +69,21 @@ function ContinueCard({
         aria-label={`${t.resume} ${title} ${formatDuration(time)}`}
         onClick={() => {
           if (shouldIgnoreClick()) return;
+          stopPreview();
           onPlay(item);
         }}
       >
         <span className="media-stage">
-          {item.thumb ? (
+          {src ? (
             // eslint-disable-next-line @next/next/no-img-element
-            <img className="media-stage__img" src={withToken(item.thumb, token)} alt="" loading="lazy" decoding="async" />
+            <img
+              className="media-stage__img"
+              src={src}
+              alt=""
+              loading="lazy"
+              decoding="async"
+              onError={() => setImgFailed(true)}
+            />
           ) : (
             <span className="media-stage__placeholder">
               <FilmIcon size={28} />
@@ -100,16 +118,35 @@ function ContinueCard({
         </span>
       </button>
 
-      <button
-        type="button"
-        data-card-action="dismiss"
-        className="card-corner-btn"
-        aria-label={t.removeFromContinue}
-        title={t.removeFromContinue}
-        onClick={() => onDismiss(id)}
-      >
-        <CloseIcon size={13} />
-      </button>
+      <div className="card-actions" data-card-action="group">
+        <button
+          type="button"
+          data-card-action="dismiss"
+          className="card-icon-btn"
+          aria-label={t.removeFromContinue}
+          title={t.removeFromContinue}
+          onClick={() => onDismiss(id)}
+        >
+          <CloseIcon size={13} />
+        </button>
+        <button
+          type="button"
+          data-card-action="preview"
+          className={"preview-toggle" + (previewing ? " preview-toggle--active" : "")}
+          aria-label={previewing ? t.stopLivePreview : t.playLivePreview}
+          aria-pressed={previewing}
+          onClick={() => (previewing ? stopPreview() : startPreview())}
+        >
+          {previewing ? <CloseIcon size={13} /> : <EyeIcon size={13} />}
+          <span>{previewing ? t.stop : t.preview}</span>
+        </button>
+      </div>
+
+      {note && (
+        <span className="card-toast" role="status">
+          {note}
+        </span>
+      )}
     </article>
   );
 }

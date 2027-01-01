@@ -51,6 +51,8 @@ export default function CardLivePreview({ item, token, onUnavailable }: Props) {
   const [sceneIdx, setSceneIdx] = useState(0);
   const [sceneProgress, setSceneProgress] = useState(0);
   const [fallbackFrames, setFallbackFrames] = useState<FrameSet | null>(null);
+  const fallbackFramesRef = useRef<FrameSet | null>(null);
+  fallbackFramesRef.current = fallbackFrames;
   const [frameIdx, setFrameIdx] = useState(0);
 
   // Read any cached scene frames immediately (used if live video falls back on AV1-only iOS streams).
@@ -90,7 +92,10 @@ export default function CardLivePreview({ item, token, onUnavailable }: Props) {
       hls?.destroy();
       hls = null;
       setStatus("fallback");
-      onUnavailable?.(reason);
+      // When cached scene frames exist, transition quietly to the slideshow instead of showing an error toast.
+      if (!fallbackFramesRef.current?.frames.length) {
+        onUnavailable?.(reason);
+      }
     };
 
     const watchdog = setTimeout(() => {
@@ -166,36 +171,42 @@ export default function CardLivePreview({ item, token, onUnavailable }: Props) {
         const HlsCtor = await loadHls();
         if (cancelled) return;
 
-        if (HlsCtor && HlsCtor.isSupported()) {
-          hls = new HlsCtor({
+        const mountHls = (HlsCtor: typeof Hls, src: string, isRetry: boolean) => {
+          hls?.destroy();
+          const instance = new HlsCtor({
             enableWorker: true,
             lowLatencyMode: false,
             startFragPrefetch: true,
             maxBufferLength: 16,
             maxMaxBufferLength: 24,
             backBufferLength: 0,
-            manifestLoadingMaxRetry: 1,
-            levelLoadingMaxRetry: 1,
-            fragLoadingMaxRetry: 2,
+            manifestLoadingMaxRetry: isRetry ? 1 : 0,
+            levelLoadingMaxRetry: isRetry ? 1 : 0,
+            fragLoadingMaxRetry: isRetry ? 2 : 1,
+            fragLoadingRetryDelay: isRetry ? 500 : 300,
             xhrSetup: (xhr) => xhr.setRequestHeader("Authorization", `Bearer ${token}`),
           });
-          hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
-            if (cancelled) return;
+          hls = instance;
+          instance.on(HlsCtor.Events.MANIFEST_PARSED, () => {
+            if (cancelled || hls !== instance) return;
             video.muted = true;
             void video.play().catch(() => {});
           });
-          hls.on(HlsCtor.Events.ERROR, (_evt, data) => {
-            if (!data.fatal) return;
-            if (!retried && !ready && !cancelled && hls) {
+          instance.on(HlsCtor.Events.ERROR, (_evt, data) => {
+            if (cancelled || hls !== instance || !data.fatal) return;
+            if (!retried && !ready) {
               retried = true;
-              hls.loadSource(`${previewBase}?refresh=1`);
-              hls.startLoad();
+              mountHls(HlsCtor, `${previewBase}?refresh=1`, true);
               return;
             }
             triggerFallback("Preview unavailable.");
           });
-          hls.loadSource(previewBase);
-          hls.attachMedia(video);
+          instance.loadSource(src);
+          instance.attachMedia(video);
+        };
+
+        if (HlsCtor && HlsCtor.isSupported()) {
+          mountHls(HlsCtor, previewBase, false);
         } else if (nativeOk) {
           video.onerror = () => {
             if (!retried && !ready && !cancelled) {
