@@ -134,8 +134,7 @@ export default function ContinueWatching({ items, token, progress, onPlay, onDis
     <section className="rail-section" id="continue" aria-labelledby="continue-title">
       <div className="section-head">
         <div>
-          <p className="eyebrow eyebrow--accent">Pick up where you left off</p>
-          <h2 className="section-title" id="continue-title">Continue Watching</h2>
+          <h2 className="section-title" id="continue-title">Continue watching</h2>
         </div>
         {entries.length > 2 && (
           <div className="rail-controls">

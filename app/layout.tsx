@@ -1,6 +1,10 @@
 import type { Metadata, Viewport } from "next";
-import { Inter, JetBrains_Mono } from "next/font/google";
+import { Inter } from "next/font/google";
 import "./globals.css";
+import "./styles/shell.css";
+import "./styles/library.css";
+import "./styles/player.css";
+import "./styles/overlays.css";
 
 const inter = Inter({
   subsets: ["latin"],
@@ -8,15 +12,9 @@ const inter = Inter({
   display: "swap",
 });
 
-const jetbrainsMono = JetBrains_Mono({
-  subsets: ["latin"],
-  variable: "--font-mono-face",
-  display: "swap",
-});
-
 export const metadata: Metadata = {
   title: "Stream Viewer",
-  description: "Private cinema streaming library",
+  description: "Private streaming library",
   robots: { index: false, follow: false },
 };
 
@@ -24,15 +22,20 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#06060a",
+  colorScheme: "dark light",
+  themeColor: [
+    { media: "(prefers-color-scheme: dark)", color: "#0f0f11" },
+    { media: "(prefers-color-scheme: light)", color: "#f6f5f2" },
+  ],
 };
 
-// Apply the saved colour mood & UI surface style before first paint, so there is no flash.
-const THEME_SCRIPT = `try{var t=localStorage.getItem("stream-viewer-theme");if(t&&/^(cozy|light|lavender|ocean|mint|sunset)$/.test(t)){document.documentElement.dataset.theme=t}var s=localStorage.getItem("stream-viewer-style");if(s&&/^(liquid|glass|glassmorphism|cinema|minimal)$/.test(s)){document.documentElement.dataset.style=s}}catch(e){}`;
+// Resolve the saved appearance (system | light | dark) before first paint so there is no flash.
+// Any legacy value from the old colour-mood themes falls back to "system".
+const THEME_SCRIPT = `try{var p=localStorage.getItem("stream-viewer-theme");if(p!=="light"&&p!=="dark")p="system";var d=document.documentElement;d.dataset.themePref=p;d.dataset.theme=p==="system"?(matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"):p}catch(e){}`;
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={`${inter.variable} ${jetbrainsMono.variable}`} suppressHydrationWarning>
+    <html lang="en" className={inter.variable} suppressHydrationWarning>
       <head>
         <script dangerouslySetInnerHTML={{ __html: THEME_SCRIPT }} />
       </head>

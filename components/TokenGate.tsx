@@ -27,11 +27,11 @@ export default function TokenGate({ error, onSubmit }: { error: string; onSubmit
             <FilmIcon size={24} />
           </span>
           <div className="gate__titles">
-            <p className="eyebrow">Private Cinema Vault</p>
+            <p className="eyebrow">Private library</p>
             <h1 className="gate__title">Stream Viewer</h1>
           </div>
         </div>
-        <p className="gate__subtitle">Enter your access token to unlock your private streaming library.</p>
+        <p className="gate__subtitle">Enter your access token to continue.</p>
         <div className="gate__field">
           <label className="gate__label" htmlFor="token">
             Access token
@@ -71,7 +71,7 @@ export default function TokenGate({ error, onSubmit }: { error: string; onSubmit
         )}
         <button type="submit" className="btn btn--primary gate__submit" disabled={!draft.trim()}>
           <LockIcon size={16} />
-          <span>Unlock Library</span>
+          <span>Unlock</span>
         </button>
       </form>
     </main>

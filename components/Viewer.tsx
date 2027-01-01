@@ -759,10 +759,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   <span className="brand__logo">
                     <FilmIcon size={20} />
                   </span>
-                  <span className="brand__copy">
-                    <span className="brand__title">Stream Viewer</span>
-                    <span className="brand__sub">Private Cinema</span>
-                  </span>
+                  <span className="brand__title">Stream Viewer</span>
                 </button>
               )}
 
@@ -773,17 +770,17 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                     className={"topbar__nav-link" + (activeNav === "home" ? " topbar__nav-link--active" : "")}
                     onClick={scrollHome}
                   >
-                    Featured
+                    Home
                   </button>
                   <button type="button" className="topbar__nav-link" onClick={scrollRecent}>
-                    Recent
+                    New
                   </button>
                   <button
                     type="button"
                     className={"topbar__nav-link" + (activeNav === "streams" ? " topbar__nav-link--active" : "")}
                     onClick={browseStreams}
                   >
-                    Catalog
+                    Library
                   </button>
                 </nav>
               )}
@@ -953,6 +950,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             activeTab={activeNav}
             onHome={scrollHome}
             onStreams={browseStreams}
+            onSearch={focusSearch}
             onAccount={onLock}
           />
         )}
@@ -979,7 +977,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           <span className="confirm-dialog__icon" aria-hidden="true">
             <TrashIcon size={22} />
           </span>
-          <span className="eyebrow">Permanent action</span>
+          <span className="eyebrow">This can’t be undone</span>
           <h2 id="delete-dialog-title">Delete this stream?</h2>
           <p id="delete-dialog-desc" className="confirm-dialog__desc">
             <strong>{pendingDelete.title || `Stream #${pendingDelete.id}`}</strong> will be permanently removed from your stream library.
@@ -1013,9 +1011,9 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
           aria-describedby="video-opening-message"
         >
           <span className="spinner" aria-hidden="true" />
-          <span className="eyebrow eyebrow--accent">Preparing stream</span>
+          <span className="eyebrow">Preparing stream</span>
           <strong id="video-opening-title">{openingVideo.title || "Opening video"}</strong>
-          <span id="video-opening-message">Verifying playback segments and opening the cinema player…</span>
+          <span id="video-opening-message">Checking the stream and opening the player…</span>
         </aside>
       )}
 
@@ -1034,7 +1032,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             <div className="sync-progress__title">
               <span className="eyebrow eyebrow--accent">
                 {syncProgress.status === "queued"
-                  ? "Getting things ready"
+                  ? "Getting ready"
                   : syncProgress.status === "running"
                   ? "Library sync"
                   : syncProgress.status === "completed"

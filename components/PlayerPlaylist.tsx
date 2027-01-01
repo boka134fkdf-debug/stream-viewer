@@ -40,8 +40,7 @@ export default function PlayerPlaylist({ items, currentId, token, durations, wat
     <aside className="playlist" aria-label="Up next queue">
       <div className="playlist__head">
         <div>
-          <p className="eyebrow eyebrow--accent">Queue</p>
-          <h2>Up Next</h2>
+          <h2>Up next</h2>
         </div>
         <span className="count-pill">
           {currentIndex >= 0 ? `${currentIndex + 1} / ${items.length}` : `${items.length}`}

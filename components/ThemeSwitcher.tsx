@@ -2,43 +2,45 @@
 
 import { useEffect, useRef, useState } from "react";
 import type { Settings } from "../lib/settings";
-import { CheckIcon, SettingsIcon } from "./Icons";
+import { SettingsIcon } from "./Icons";
 import SyncButton from "./SyncButton";
 
 export const THEME_KEY = "stream-viewer-theme";
-export const STYLE_KEY = "stream-viewer-style";
 
-const THEMES = [
-  { id: "cozy", label: "Cinema", swatch: "#f43f5e", bar: "#070910" },
-  { id: "light", label: "Studio", swatch: "#d91a4a", bar: "#ebf0fa" },
-  { id: "lavender", label: "Amethyst", swatch: "#a78bfa", bar: "#0e0b1a" },
-  { id: "ocean", label: "Ocean", swatch: "#38bdf8", bar: "#06121e" },
-  { id: "mint", label: "Mint", swatch: "#0f766e", bar: "#e5f5ed" },
-  { id: "sunset", label: "Amber", swatch: "#fb923c", bar: "#150c0c" },
-] as const;
+type Pref = "system" | "light" | "dark";
 
-const UI_STYLES = [
-  { id: "liquid", label: "Liquid Glass", hint: "iOS 26 specular & fluid" },
-  { id: "glass", label: "Normal Glass", hint: "Clean subtle frosted" },
-  { id: "glassmorphism", label: "Glassmorphism", hint: "Vibrant frosted glow" },
-  { id: "cinema", label: "OLED Solid", hint: "Deep matte contrast" },
-  { id: "minimal", label: "Minimal Flat", hint: "Crisp & distraction-free" },
-] as const;
+const OPTIONS: { id: Pref; label: string }[] = [
+  { id: "system", label: "System" },
+  { id: "light", label: "Light" },
+  { id: "dark", label: "Dark" },
+];
 
-function applyTheme(id: string) {
-  const t = THEMES.find((x) => x.id === id) ?? THEMES[0];
-  document.documentElement.dataset.theme = t.id;
-  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", t.bar);
-  return t.id;
+const BAR: Record<"light" | "dark", string> = { dark: "#0f0f11", light: "#f6f5f2" };
+
+function resolve(pref: Pref): "light" | "dark" {
+  if (pref !== "system") return pref;
+  return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
 }
 
-function applyStyle(id: string) {
-  const s = UI_STYLES.find((x) => x.id === id) ?? UI_STYLES[0];
-  document.documentElement.dataset.style = s.id;
-  return s.id;
+function applyTheme(pref: Pref) {
+  const resolved = resolve(pref);
+  const root = document.documentElement;
+  root.dataset.themePref = pref;
+  root.dataset.theme = resolved;
+  // Keep the browser chrome (iOS status bar, Android toolbar) in step with an explicit choice.
+  document.querySelectorAll('meta[name="theme-color"]').forEach((meta) => {
+    if (pref === "system") return;
+    meta.removeAttribute("media");
+    meta.setAttribute("content", BAR[resolved]);
+  });
 }
 
-/** Theme, UI material style, and playback settings popover, persisted locally on this device. */
+function readPref(): Pref {
+  const value = document.documentElement.dataset.themePref;
+  return value === "light" || value === "dark" ? value : "system";
+}
+
+/** Settings popover (bottom sheet on phones): appearance, library and playback. Saved on this device. */
 export default function ThemeSwitcher({
   settings,
   onChange,
@@ -50,16 +52,21 @@ export default function ThemeSwitcher({
   token?: string;
   onSyncStart?: () => void;
 } = {}) {
-  const onAutoVlc = onChange;
   const [open, setOpen] = useState(false);
-  const [theme, setTheme] = useState("cozy");
-  const [uiStyle, setUiStyle] = useState("liquid");
+  const [pref, setPref] = useState<Pref>("system");
   const root = useRef<HTMLDivElement>(null);
+  const full = Boolean(settings && onChange);
 
+  useEffect(() => setPref(readPref()), []);
+
+  // Follow the OS while the preference is "system".
   useEffect(() => {
-    setTheme(document.documentElement.dataset.theme || "cozy");
-    setUiStyle(document.documentElement.dataset.style || "liquid");
-  }, []);
+    if (pref !== "system") return;
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const sync = () => applyTheme("system");
+    mq.addEventListener("change", sync);
+    return () => mq.removeEventListener("change", sync);
+  }, [pref]);
 
   useEffect(() => {
     if (!open) return;
@@ -75,140 +82,99 @@ export default function ThemeSwitcher({
     };
   }, [open]);
 
-  function chooseTheme(id: string) {
-    setTheme(applyTheme(id));
+  function choose(next: Pref) {
+    setPref(next);
+    applyTheme(next);
     try {
-      localStorage.setItem(THEME_KEY, id);
-    } catch {}
-  }
-
-  function chooseStyle(id: string) {
-    setUiStyle(applyStyle(id));
-    try {
-      localStorage.setItem(STYLE_KEY, id);
+      if (next === "system") localStorage.removeItem(THEME_KEY);
+      else localStorage.setItem(THEME_KEY, next);
     } catch {}
   }
 
   return (
-    <div className="mood" ref={root}>
+    <div className="prefs" ref={root}>
       <button
         type="button"
-        className="btn btn--ghost mood__btn"
+        className="btn btn--ghost btn--sm prefs__btn"
         aria-expanded={open}
-        aria-controls="mood-panel"
-        aria-label={onAutoVlc ? "Settings, theme, and style" : "Appearance settings"}
+        aria-controls="prefs-panel"
+        aria-label={full ? "Settings" : "Appearance"}
         onClick={() => setOpen((o) => !o)}
       >
-        <SettingsIcon size={17} />
-        <span className="mood__btn-label">{onAutoVlc ? "Settings" : "Appearance"}</span>
+        <SettingsIcon size={18} />
+        <span className="prefs__btn-label">{full ? "Settings" : "Appearance"}</span>
       </button>
+
       {open && (
-        <div id="mood-panel" className="mood__panel" role="dialog" aria-label={onAutoVlc ? "Settings" : "Appearance"}>
-          <div className="mood__head">
-            <h2>{onAutoVlc ? "Preferences" : "Appearance"}</h2>
-            <p className="eyebrow">Saved on this device</p>
+        <div id="prefs-panel" className="prefs__panel" role="dialog" aria-label={full ? "Settings" : "Appearance"}>
+          <div className="prefs__head">
+            <h2>{full ? "Settings" : "Appearance"}</h2>
+            <span className="eyebrow">Saved on this device</span>
           </div>
 
-          <div className="mood__group">
-            <p className="eyebrow">UI Surface Style</p>
-            <div className="style-grid" role="group" aria-label="UI surface styles">
-              {UI_STYLES.map((s) => {
-                const selected = uiStyle === s.id;
-                return (
-                  <button
-                    key={s.id}
-                    type="button"
-                    className="style-opt"
-                    aria-pressed={selected}
-                    onClick={() => chooseStyle(s.id)}
-                  >
-                    <span className={`style-opt__chip style-opt__chip--${s.id}`} aria-hidden="true">
-                      {selected && <CheckIcon size={11} />}
-                    </span>
-                    <span className="style-opt__text">
-                      <strong>{s.label}</strong>
-                      <span>{s.hint}</span>
-                    </span>
-                  </button>
-                );
-              })}
+          <div className="prefs__group">
+            <p className="prefs__label">Appearance</p>
+            <div className="seg" role="group" aria-label="Theme">
+              {OPTIONS.map((o) => (
+                <button key={o.id} type="button" className="seg__opt" aria-pressed={pref === o.id} onClick={() => choose(o.id)}>
+                  {o.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="mood__section">
-            <div className="mood__group">
-              <p className="eyebrow">Color Theme</p>
-              <div className="mood__grid" role="group" aria-label="Theme presets">
-                {THEMES.map((t) => {
-                  const selected = theme === t.id;
-                  return (
-                    <button
-                      key={t.id}
-                      type="button"
-                      className="mood__opt"
-                      aria-pressed={selected}
-                      onClick={() => chooseTheme(t.id)}
-                    >
-                      <span className="mood__swatch" style={{ background: t.swatch }} aria-hidden="true">
-                        {selected && <CheckIcon size={12} />}
-                      </span>
-                      <span>{t.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {settings && onChange && (
-              <>
-                {token && (
-                  <div className="mood__group">
-                    <p className="eyebrow">Library</p>
-                    <SyncButton token={token} onStarted={onSyncStart} />
-                    <label className="switch">
-                      <span>
-                        <strong>Allow deleting streams</strong>
-                        <span className="switch__hint">Shows a delete button on stream cards and the player. Confirmation is always required.</span>
-                      </span>
-                      <input
-                        type="checkbox"
-                        role="switch"
-                        checked={settings.allowDelete}
-                        onChange={(e) => onChange({ allowDelete: e.target.checked })}
-                      />
-                    </label>
-                  </div>
-                )}
-                <div className="mood__group">
-                  <p className="eyebrow">Playback</p>
+          {settings && onChange && (
+            <>
+              {token && (
+                <div className="prefs__group">
+                  <p className="prefs__label">Library</p>
+                  <SyncButton token={token} onStarted={onSyncStart} />
                   <label className="switch">
                     <span>
-                      <strong>Open in VLC automatically</strong>
-                      <span className="switch__hint">Hand streams directly to VLC. Helpful for AV1 on older iPhones.</span>
+                      <strong>Allow deleting streams</strong>
+                      <span className="switch__hint">
+                        Shows a delete button on cards and in the player. Always asks to confirm.
+                      </span>
                     </span>
                     <input
                       type="checkbox"
                       role="switch"
-                      checked={settings.autoVlc}
-                      onChange={(e) => onChange({ autoVlc: e.target.checked })}
-                    />
-                  </label>
-                  <label className="switch">
-                    <span>
-                      <strong>Scene preview filmstrip</strong>
-                      <span className="switch__hint">Generates scrub bar thumbnails in the background on desktop.</span>
-                    </span>
-                    <input
-                      type="checkbox"
-                      role="switch"
-                      checked={settings.scenePreview}
-                      onChange={(e) => onChange({ scenePreview: e.target.checked })}
+                      checked={settings.allowDelete}
+                      onChange={(e) => onChange({ allowDelete: e.target.checked })}
                     />
                   </label>
                 </div>
-              </>
-            )}
-          </div>
+              )}
+
+              <div className="prefs__group">
+                <p className="prefs__label">Playback</p>
+                <label className="switch">
+                  <span>
+                    <strong>Open in VLC automatically</strong>
+                    <span className="switch__hint">Hand streams straight to VLC. Useful for AV1 on older iPhones.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={settings.autoVlc}
+                    onChange={(e) => onChange({ autoVlc: e.target.checked })}
+                  />
+                </label>
+                <label className="switch">
+                  <span>
+                    <strong>Scene preview on the timeline</strong>
+                    <span className="switch__hint">Builds scrub-bar thumbnails in the background on desktop.</span>
+                  </span>
+                  <input
+                    type="checkbox"
+                    role="switch"
+                    checked={settings.scenePreview}
+                    onChange={(e) => onChange({ scenePreview: e.target.checked })}
+                  />
+                </label>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

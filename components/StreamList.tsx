@@ -301,9 +301,9 @@ export default function StreamList({
     <section className="catalog" id="streams" aria-labelledby="catalog-title">
       <div className="section-head catalog__head">
         <div className="catalog__heading">
-          <p className="eyebrow eyebrow--accent">Full library · Hold card for live scene preview</p>
+          <p className="eyebrow">Press and hold a card for a live preview</p>
           <div className="catalog__title-row">
-            <h2 className="section-title" id="catalog-title">All Streams</h2>
+            <h2 className="section-title" id="catalog-title">Library</h2>
             {listState === "ready" && (
               <span className="count-pill">
                 {visible.length}
@@ -340,7 +340,7 @@ export default function StreamList({
             id="stream-search"
             className="input search-field__input"
             type="search"
-            placeholder="Search by title, quality, resolution, or ID…"
+            placeholder="Search titles, quality or ID"
             aria-label="Search streams"
             value={query}
             onChange={(e) => {

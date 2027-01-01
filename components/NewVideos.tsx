@@ -219,8 +219,7 @@ export default function NewVideos({
       <section className="rail-section rail-section--loading" id="recent" aria-labelledby="new-videos-title" aria-busy="true">
         <div className="section-head">
           <div>
-            <p className="eyebrow eyebrow--accent">Just added</p>
-            <h2 className="section-title" id="new-videos-title">Recently Added</h2>
+            <h2 className="section-title" id="new-videos-title">Recently added</h2>
           </div>
         </div>
         <div className="rail-track" role="list" aria-label="Loading recently added videos">
@@ -246,8 +245,7 @@ export default function NewVideos({
     <section className="rail-section" id="recent" aria-labelledby="new-videos-title">
       <div className="section-head">
         <div>
-          <p className="eyebrow eyebrow--accent">Fresh arrivals</p>
-          <h2 className="section-title" id="new-videos-title">Recently Added</h2>
+          <h2 className="section-title" id="new-videos-title">Recently added</h2>
         </div>
         {latest.length > 2 && (
           <div className="rail-controls">

@@ -144,7 +144,7 @@ export default function FeaturedHero({
           <div className="hero__eyebrow">
             <span className="hero__kicker">
               <span className="hero__kicker-dot" aria-hidden="true" />
-              {loading ? "Preparing library" : item ? "Featured spotlight" : "Private cinema"}
+              {loading ? "Preparing library" : item ? "Featured" : "Stream Viewer"}
             </span>
             {item?.label && <span className="hero__badge">{item.label}</span>}
             {item?.resolution && <span className="hero__detail">{item.resolution}</span>}
@@ -155,7 +155,7 @@ export default function FeaturedHero({
             {loading ? (
               <span className="hero__skeleton-line hero__skeleton-line--title" aria-label="Loading featured video" />
             ) : (
-              item?.title || (item ? "Untitled stream" : "Your private cinema awaits")
+              item?.title || (item ? "Untitled stream" : "Your library is empty")
             )}
           </h2>
 
@@ -167,7 +167,7 @@ export default function FeaturedHero({
                 .filter(Boolean)
                 .join(" · ") || "Ready for instant playback from your private collection."
             ) : (
-              "Browse your collection and pick something to watch."
+              "Sync your library from Settings to get started."
             )}
           </p>
 
@@ -181,7 +181,7 @@ export default function FeaturedHero({
               {item && (
                 <button type="button" className="hero__play" onClick={() => onPlay(item)}>
                   <PlayIcon size={18} />
-                  <span>Play Now</span>
+                  <span>Play</span>
                 </button>
               )}
               {item && onToggleFavorite && (
@@ -197,7 +197,7 @@ export default function FeaturedHero({
               )}
               <button type="button" className="hero__browse" onClick={onBrowse}>
                 <GridIcon size={17} />
-                <span>Browse Catalog</span>
+                <span>Browse library</span>
               </button>
             </div>
           )}

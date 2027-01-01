@@ -1,0 +1,272 @@
+/* ==========================================================================
+   Overlays: dialogs, sync status, toasts
+   ========================================================================== */
+
+.sync-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  background: var(--scrim);
+  animation: fade-in var(--t-base) var(--ease) both;
+}
+
+.confirm-dialog,
+.video-opening,
+.sync-progress--queued,
+.sync-progress--running {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  z-index: 90;
+  width: min(calc(100vw - 32px), 400px);
+  padding: 24px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-float);
+  transform: translate(-50%, -50%);
+  animation: dialog-in var(--t-base) var(--ease) both;
+}
+
+.confirm-dialog:focus,
+.video-opening:focus,
+.sync-progress:focus {
+  outline: none;
+}
+
+@keyframes dialog-in {
+  from { opacity: 0; transform: translate(-50%, calc(-50% + 8px)) scale(0.98); }
+  to { opacity: 1; transform: translate(-50%, -50%); }
+}
+
+/* Delete confirmation */
+.confirm-dialog {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.confirm-dialog__icon {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 8px;
+  border-radius: 50%;
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.confirm-dialog h2 {
+  font-size: 20px;
+}
+
+.confirm-dialog__desc {
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1.5;
+}
+
+.confirm-dialog__desc strong {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.confirm-dialog__error {
+  align-self: stretch;
+}
+
+.confirm-dialog__actions {
+  display: flex;
+  align-self: stretch;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+/* Opening a video */
+.video-opening {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  text-align: center;
+}
+
+.video-opening .spinner {
+  margin-bottom: 8px;
+}
+
+.video-opening strong {
+  font-size: 17px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.video-opening > span:last-child {
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+/* Sync progress: blocking dialog while running, quiet toast when finished */
+.sync-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.sync-progress__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.sync-progress__title {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.sync-progress__title strong {
+  font-size: 17px;
+  font-weight: 600;
+}
+
+.sync-progress__value {
+  font-size: 20px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-progress__dismiss {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  margin: -4px -6px 0 0;
+  border-radius: 50%;
+  color: var(--text-3);
+}
+
+.sync-progress__dismiss:hover {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.sync-progress__track {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--surface-3);
+}
+
+.sync-progress__track > span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: var(--accent);
+  transition: width var(--t-slow) var(--ease);
+}
+
+.sync-progress__foot {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-3);
+  font-size: 13px;
+}
+
+.sync-progress__count {
+  font-variant-numeric: tabular-nums;
+}
+
+.sync-progress--completed,
+.sync-progress--failed {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 70;
+  width: min(calc(100vw - 32px), 380px);
+  padding: 16px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-float);
+  animation: rise-in var(--t-base) var(--ease) both;
+}
+
+.sync-progress--completed .sync-progress__track > span {
+  background: var(--success);
+}
+
+.sync-progress--failed .sync-progress__track > span {
+  background: var(--danger);
+}
+
+/* Background "preparing video" toast */
+.auto-sync {
+  position: fixed;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom));
+  z-index: 70;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: min(calc(100vw - 32px), 400px);
+  padding: 12px 14px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  background: var(--surface-1);
+  box-shadow: var(--shadow-float);
+  animation: rise-in var(--t-base) var(--ease) both;
+}
+
+.auto-sync__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 13px;
+}
+
+.auto-sync__text strong {
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.auto-sync__text span {
+  color: var(--text-3);
+}
+
+.auto-sync__actions button {
+  min-height: 34px;
+  padding: 0 12px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.auto-sync__actions button:hover {
+  background: var(--surface-3);
+}
+
+@media (max-width: 767px) {
+  .app--library ~ .sync-progress--completed,
+  .app--library ~ .sync-progress--failed,
+  .app--library .auto-sync {
+    bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom));
+  }
+
+  .sync-progress--completed,
+  .sync-progress--failed {
+    right: 16px;
+    left: 16px;
+    width: auto;
+    bottom: calc(var(--tabbar-h) + 12px + env(safe-area-inset-bottom));
+  }
+}
