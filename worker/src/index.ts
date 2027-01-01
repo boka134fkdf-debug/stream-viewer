@@ -534,17 +534,36 @@ async function handleProxy(
     } catch {}
   }
 
-  const cfOpts = isImg
-    ? { cacheTtl: 86400, cacheEverything: true }
-    : !maybePlaylist && !range
-      ? { cacheTtl: 3600, cacheEverything: true }
-      : undefined;
+  // Only use cf.cacheEverything for images. For video segments we explicitly cache verified 200 OK
+  // responses in caches.default above so transient upstream 403s are never cached by Cloudflare.
+  const cfOpts = isImg ? { cacheTtl: 86400, cacheEverything: true } : undefined;
+  const TRANSIENT_STATUSES = new Set([403, 429, 500, 502, 503, 504]);
 
-  const upstream = await fetch(targetUrl.toString(), {
-    headers,
-    redirect: "follow",
-    ...(cfOpts ? { cf: cfOpts } : {}),
-  } as RequestInit);
+  const fetchUpstream = (reqHeaders: Record<string, string>) =>
+    fetch(targetUrl.toString(), {
+      headers: reqHeaders,
+      redirect: "follow",
+      ...(cfOpts ? { cf: cfOpts } : {}),
+    } as RequestInit);
+
+  let upstream = await fetchUpstream(headers);
+
+  // Retry once on transient CDN 403/5xx/429 bursts for video segments & playlists.
+  // On 403, normalize Referer/Origin to the clean origin (some CDNs reject long query strings).
+  if (!isImg && !upstream.ok && upstream.status !== 206 && TRANSIENT_STATUSES.has(upstream.status)) {
+    const firstStatus = upstream.status;
+    await upstream.body?.cancel().catch(() => {});
+    await new Promise<void>((resolve) => setTimeout(resolve, 250));
+    const retryHeaders: Record<string, string> = { ...headers };
+    if (firstStatus === 403 && referer) {
+      try {
+        const origin = new URL(referer).origin;
+        retryHeaders["Referer"] = `${origin}/`;
+        retryHeaders["Origin"] = origin;
+      } catch {}
+    }
+    upstream = await fetchUpstream(retryHeaders);
+  }
   if (!upstream.ok && upstream.status !== 206) {
     if (EXPIRED_STATUSES.has(upstream.status)) {
       return new Response(

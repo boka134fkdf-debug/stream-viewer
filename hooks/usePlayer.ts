@@ -182,7 +182,7 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
       video.disableRemotePlayback = false;
       video.onerror = () => {
         const code = video.error?.code ?? 0;
-        if (onExpiredHit && (hasPlayedRef.current || code === 2 || code === 4)) {
+        if (onExpiredHit && (hasPlayedRef.current || code === 2)) {
           onExpiredHit(Math.max(0, video.currentTime || 0));
           return;
         }
@@ -231,15 +231,19 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         maxStarvationDelay: 4,
         nudgeMaxRetry: 8,
         manifestLoadingMaxRetry: 3,
+        manifestLoadingRetryDelay: 800,
         levelLoadingMaxRetry: 3,
+        levelLoadingRetryDelay: 800,
         fragLoadingMaxRetry: 4,
+        fragLoadingRetryDelay: 800,
+        fragLoadingMaxRetryTimeout: 12000,
         // Every playlist / segment request carries the token as a header.
         xhrSetup: (xhr) => xhr.setRequestHeader("Authorization", `Bearer ${tokenRef.current}`),
       });
       hlsRef.current = hls;
       let netRetries = 0;
       let mediaRecoveries = 0;
-      let expiredHits = 0;
+      let expiredRetryTimer: ReturnType<typeof setTimeout> | null = null;
 
       const isExpiredHlsError = (data: {
         type: string;
@@ -258,8 +262,11 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
         return false;
       };
 
-      hls.on(HlsCtor.Events.FRAG_LOADED, () => {
-        expiredHits = 0;
+      hls.on(HlsCtor.Events.DESTROYING, () => {
+        if (expiredRetryTimer) {
+          clearTimeout(expiredRetryTimer);
+          expiredRetryTimer = null;
+        }
       });
 
       hls.on(HlsCtor.Events.MANIFEST_PARSED, () => {
@@ -284,15 +291,25 @@ export function usePlayer(videoRef: RefObject<HTMLVideoElement | null>, token: s
           d.error?.message ? ` msg=${d.error.message}` : ""
         }`;
 
+        // Only treat expired-link errors after hls.js has exhausted its own retries (fatal === true).
+        if (!data.fatal) return;
+
         if (isExpiredHlsError(data)) {
-          expiredHits++;
-          if (onExpiredHit && (data.fatal || expiredHits >= 2)) {
+          if (netRetries < 1) {
+            netRetries++;
+            setState((s) => ({ ...s, message: "Temporary CDN error, retrying…" }));
+            if (expiredRetryTimer) clearTimeout(expiredRetryTimer);
+            expiredRetryTimer = setTimeout(() => {
+              expiredRetryTimer = null;
+              if (hlsRef.current === hls) hls.startLoad();
+            }, 600);
+            return;
+          }
+          if (onExpiredHit) {
             onExpiredHit(Math.max(0, video.currentTime || 0));
             return;
           }
         }
-
-        if (!data.fatal) return;
 
         if (
           data.details === HlsCtor.ErrorDetails.BUFFER_ADD_CODEC_ERROR ||

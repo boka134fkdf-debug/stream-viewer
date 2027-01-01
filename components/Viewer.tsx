@@ -733,7 +733,7 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
             const prev = autoRefreshRef.current;
             // Limit automatic recovery to once per stream every 5 minutes to prevent loops.
             if (prev && prev.id === id && Date.now() - prev.at < 5 * 60_000) {
-              actions.fail("Stream link expired. Try again or sync from Settings.");
+              actions.fail("Playback interrupted by upstream server (403). Tap Try again or sync from Settings.");
               return;
             }
             autoRefreshRef.current = { id, at: Date.now() };
@@ -1055,7 +1055,11 @@ export default function Viewer({ token, screen, onAuthFail, onLock }: Props) {
                   onDelete={settings.allowDelete && active ? () => requestDelete(active) : undefined}
                   theater={theater}
                   onToggleTheater={() => setTheater((t) => !t)}
-                  onRetry={() => active && void select(active)}
+                  onRetry={() => {
+                    if (!active) return;
+                    autoRefreshRef.current = null;
+                    void select(active);
+                  }}
                   onResume={actions.resume}
                   onNext={activeIndex >= 0 && activeIndex < items.length - 1 ? playNext : undefined}
                   getDebug={actions.getDebug}
